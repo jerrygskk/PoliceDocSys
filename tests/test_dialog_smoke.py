@@ -1510,5 +1510,56 @@ class TestHelpPageMapping(unittest.TestCase):
                 )
 
 
+class TestConfirmBoxScannerEnter(unittest.TestCase):
+    """公版確認框 `default_confirm=False` 時，掃描槍的字元＋Enter 只能落在取消。
+
+    罰單掃描防呆（tab_ticket._confirmTicketNoFormat）靠這個行為避免誤存；
+    其他頁面的測試只驗傳入參數，公版本身被改壞只有這裡抓得到。
+    """
+
+    def _scan_into_box(self, keys, **kwargs):
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+        from ui_utils.ui_common import confirmBox
+
+        state = {"sent": False, "bailed": False}
+
+        def scan():
+            box = QApplication.activeModalWidget()
+            if not isinstance(box, QMessageBox):
+                QTimer.singleShot(20, scan)
+                return
+            target = box.focusWidget() or box
+            QTest.keyClicks(target, keys)
+            QTest.keyClick(target, Qt.Key_Return)
+            state["sent"] = True
+
+        def bail():
+            # 保底：按鍵沒送到就關窗，避免 modal 永遠等不到人按而卡死
+            if state["sent"]:
+                return
+            state["bailed"] = True
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, QMessageBox) and w.isVisible():
+                    w.reject()
+
+        QTimer.singleShot(0, scan)
+        QTimer.singleShot(3000, bail)
+        result = confirmBox("罰單編號格式不同", "測試", confirm_text="仍要登錄",
+                            cancel_text="重新輸入", **kwargs)
+        self.assertFalse(state["bailed"], "按鍵沒有送進確認框")
+        return result
+
+    def test_scanner_enter_hits_cancel_when_default_is_cancel(self):
+        self.assertFalse(
+            self._scan_into_box("C4RC10236", default_confirm=False))
+
+    def test_enter_hits_confirm_when_default_is_confirm(self):
+        # 對照組：證明按鍵確實送到，上一支的「取消」不是空跑出來的
+        self.assertTrue(
+            self._scan_into_box("C4RC10236", default_confirm=True))
+
+
 if __name__ == "__main__":
     unittest.main()
