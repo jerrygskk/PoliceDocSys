@@ -32,6 +32,7 @@ from lib.db_utils import (
 from lib.ticket_utils import (
     TICKET_ACTIVE_SQL, TICKET_NO_MAX_LEN, TicketDuplicateError,
     TicketNotFoundError, TicketValidationError, createTicket, deleteTicket,
+    normalizeTicketNo, recentTicketNos, ticketNoFormatWarnings,
 )
 from ui_utils import (
     TicketEditDialog, attachStickyScroll, confirmBox, loadUi,
@@ -295,6 +296,9 @@ class TabTicket(BaseTab, InputLockMixin):
         conn = None
         try:
             conn = self._getConn()
+            if not self._confirmTicketNoFormat(
+                    conn, self.ticket_issuer.currentData()):
+                return
             doc_id = createTicket(
                 conn,
                 issuer_id=self.ticket_issuer.currentData(),
@@ -323,6 +327,34 @@ class TabTicket(BaseTab, InputLockMixin):
         # 要換人另按「清空」。
         self.ticket_no.clear()
         self.ticket_no.setFocus()
+
+    def _confirmTicketNoFormat(self, conn, issuer_id):
+        """編號格式跟近期罰單不像就跳確認框；回傳 True＝繼續登錄。
+
+        只提醒不擋（換本、新格式都合法）。修改彈窗與瀏覽頁不比對：那是手動
+        改單筆，不是掃描。
+        ⚠️ 預設按鈕必須是「重新輸入」：掃描槍每次掃描都自帶 Enter，確認框
+        開著時接著掃下一張，那個 Enter 若落在「仍要登錄」就會存進錯的編號。
+        """
+        try:
+            ticket_no = normalizeTicketNo(self.ticket_no.text())
+        except TicketValidationError:
+            return True     # 格式錯誤由 createTicket 擋下並提示
+        same_issuer, recent = recentTicketNos(conn, issuer_id)
+        reasons = ticketNoFormatWarnings(
+            ticket_no, recent, same_issuer=same_issuer)
+        if not reasons:
+            return True
+        if confirmBox(
+                "罰單編號格式不同",
+                f"罰單編號 {ticket_no} 與近期登錄的格式不同，確定要登錄？",
+                confirm_text="仍要登錄", cancel_text="重新輸入",
+                default_confirm=False,
+                informative="\n".join(reasons)):
+            return True
+        self.ticket_no.setFocus()
+        self.ticket_no.selectAll()
+        return False
 
     def _focusFirstMissing(self, missing):
         widget = {

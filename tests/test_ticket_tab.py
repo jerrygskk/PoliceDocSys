@@ -259,6 +259,43 @@ class TestTicketSubmit(TicketTabBase):
             warn.assert_called_once()
         self.assertEqual(self._rows(), [])
 
+    def test_format_warning_reenter_does_not_save(self):
+        self._set_self_service(True)
+        tab = self._make_tab()
+        self._fill(tab, ticket_no="C4RC10235")
+        tab._submit()
+        self._fill(tab, ticket_no="5C4RC10236")
+        with patch("tabs.tab_ticket.confirmBox", return_value=False) as ask:
+            tab._submit()
+        ask.assert_called_once()
+        # 預設按鈕必須是「重新輸入」：掃描槍的 Enter 不可落在「仍要登錄」
+        self.assertFalse(ask.call_args.kwargs["default_confirm"])
+        self.assertEqual(ask.call_args.kwargs["cancel_text"], "重新輸入")
+        self.assertEqual(len(self._rows()), 1)
+        self.assertEqual(tab.ticket_no.text(), "5C4RC10236")   # 留著供重掃覆蓋
+
+    def test_format_warning_confirm_saves(self):
+        self._set_self_service(True)
+        tab = self._make_tab()
+        self._fill(tab, ticket_no="C4RC10235")
+        tab._submit()
+        self._fill(tab, ticket_no="C4R1C35213")
+        with patch("tabs.tab_ticket.confirmBox", return_value=True) as ask:
+            tab._submit()
+        ask.assert_called_once()
+        self.assertEqual(len(self._rows()), 2)
+
+    def test_matching_format_does_not_ask(self):
+        self._set_self_service(True)
+        tab = self._make_tab()
+        self._fill(tab, ticket_no="C4RC10235")
+        tab._submit()
+        self._fill(tab, ticket_no="C4RC10236")
+        with patch("tabs.tab_ticket.confirmBox") as ask:
+            tab._submit()
+        ask.assert_not_called()
+        self.assertEqual(len(self._rows()), 2)
+
     def test_submit_writes_no_audit_row(self):
         """登錄不寫操作紀錄（罰單只在刪除時寫，見 ticket_utils）。"""
         self._set_self_service(True)

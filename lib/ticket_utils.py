@@ -157,6 +157,68 @@ def normalizeTicketNo(value):
     return normalized
 
 
+# ══════════════════════════════════════════════════════════════════
+# 掃描防呆提醒（只提醒、不擋）
+# ──────────────────────────────────────────────────────────────────
+# 掃描槍偶爾會多讀或少讀字元（例如 C 前面多一個數字），格式與唯一性都檢查得
+# 過。這裡拿近期罰單比對外觀，不像就由登錄頁跳確認框讓承辦人決定。
+# ⚠️ 刻意不放進寫入入口：換本、新格式都是合法的，擋下會讓現場存不進去。
+TICKET_RECENT_COUNT = 5
+
+
+def _ticketShape(ticket_no):
+    """英文字母→A、數字→9，只比排列不比內容。"""
+    return "".join("A" if c.isalpha() else "9" for c in ticket_no)
+
+
+def recentTicketNos(conn, issuer_id, limit=TICKET_RECENT_COUNT):
+    """回傳 `(same_issuer, [(ticket_no, 去後綴姓名), ...])`，最新在前。
+
+    先找該開立人員的有效罰單（同一人通常出自同一本，最能代表格式）；
+    該員一筆都沒有時，改拿整張表最新的幾筆。只有 1～4 筆時不從別人補，
+    補別人的反而容易誤報。
+    """
+    from lib.archive_text import _trimName
+
+    base = ("SELECT ticket_no, issuer_name FROM Document_Ticket_Full "
+            f"WHERE {TICKET_ACTIVE_SQL} AND ticket_no IS NOT NULL ")
+    order = "ORDER BY CAST(doc_id AS INTEGER) DESC LIMIT ?"
+    rows = conn.execute(base + "AND issuer_id = ? " + order,
+                        (issuer_id, limit)).fetchall()
+    same_issuer = bool(rows)
+    if not rows:
+        rows = conn.execute(base + order, (limit,)).fetchall()
+    return same_issuer, [(no, _trimName(name)) for no, name in rows]
+
+
+def ticketNoFormatWarnings(ticket_no, recent, *, same_issuer):
+    """回傳提醒原因（字串清單），空清單＝看起來正常。
+
+    `ticket_no` 須已正規化；`recent` 為 `recentTicketNos` 的清單。
+    長度不同時排列必然也不同，故長度那條成立就不再重複列排列那條。
+    """
+    reasons = []
+    if not ticket_no[:1].isalpha():
+        reasons.append(f"第一個字不是英文字母（目前為「{ticket_no[:1]}」）。")
+    if not recent:
+        return reasons
+
+    scope = "該員" if same_issuer else "最新登錄的"
+    lengths = sorted({len(no) for no, _ in recent})
+    if len(ticket_no) not in lengths:
+        reasons.append(
+            f"長度 {len(ticket_no)} 碼，與{scope}最近 {len(recent)} 張的長度"
+            f"（{'、'.join(str(n) for n in lengths)} 碼）都不同。")
+        return reasons
+
+    last_no, last_name = recent[0]
+    if _ticketShape(ticket_no) != _ticketShape(last_no):
+        ref = (f"該員上一張（{last_no}）" if same_issuer
+               else f"最新登錄的一張（{last_name}，{last_no}）")
+        reasons.append(f"英文與數字的排列與{ref}不同。")
+    return reasons
+
+
 def ticketExists(conn, ticket_no, *, exclude_doc_id=None):
     """該罰單編號是否已被有效列使用（不分大小寫）。
 

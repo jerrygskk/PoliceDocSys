@@ -15,8 +15,8 @@ from lib.ticket_utils import (
     TicketConflictError, TicketDuplicateError, TicketNotFoundError,
     TicketValidationError,
     createTicket, deleteTicket, normalizeTicketNo, parseTicketNoMinLen,
-    ticketExists, ticketNoMinLen, ticketSortKey, updateTicket,
-    updateTicketFromBrowse,
+    recentTicketNos, ticketExists, ticketNoFormatWarnings, ticketNoMinLen,
+    ticketSortKey, updateTicket, updateTicketFromBrowse,
 )
 from ui_utils.settle_dialog import load_unissued
 
@@ -288,6 +288,80 @@ class TestTicketNormalize(unittest.TestCase):
         self.assertTrue(issubclass(TicketValidationError, ValueError))
         self.assertTrue(issubclass(TicketDuplicateError, TicketValidationError))
         self.assertTrue(issubclass(TicketNotFoundError, LookupError))
+
+
+class TestTicketNoFormatWarnings(unittest.TestCase):
+    """掃描防呆提醒的三條規則（純函式）。"""
+
+    def _warn(self, no, recent_nos, same_issuer=True):
+        recent = [(n, "王小明") for n in recent_nos]
+        return ticketNoFormatWarnings(no, recent, same_issuer=same_issuer)
+
+    def test_normal_ticket_has_no_warning(self):
+        self.assertEqual(self._warn("C4RC10236", ["C4RC10235"]), [])
+
+    def test_first_char_not_letter_even_without_history(self):
+        reasons = self._warn("5C4RC1023", [])
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("第一個字不是英文字母", reasons[0])
+
+    def test_extra_leading_digit_case(self):
+        # 現場實際踩過：9 碼編號前面多讀一個數字變 10 碼
+        reasons = self._warn("5C4RC10235", ["C4RC10234"] * 5)
+        self.assertEqual(len(reasons), 2)
+        self.assertIn("第一個字", reasons[0])
+        self.assertIn("長度 10 碼", reasons[1])
+
+    def test_length_matching_any_of_recent_five_is_ok(self):
+        # 員警換本：前 5 張裡只要有同長度的就不提醒長度
+        recent = ["C4R1C35213", "C4RC10234", "C4RC10233"]
+        self.assertEqual(self._warn("C4R1C35214", recent), [])
+
+    def test_length_differs_from_all_recent(self):
+        reasons = self._warn("C4RC102345", ["C4RC10234", "D4RD1023"])
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("8、9 碼", reasons[0])
+
+    def test_shape_differs_from_last_same_length(self):
+        reasons = self._warn("C4R1C35213", ["C4RC102345", "C4R1C35212"])
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("該員上一張（C4RC102345）", reasons[0])
+
+    def test_fallback_message_names_latest_issuer(self):
+        reasons = self._warn("C4R1C35213", ["C4RC102345"], same_issuer=False)
+        self.assertIn("最新登錄的一張（王小明，C4RC102345）", reasons[0])
+
+
+class TestRecentTicketNos(TicketDbTestCase):
+    def _create(self, issuer, no):
+        createTicket(self.conn, issuer_id=issuer, ticket_no=no,
+                     self_service=True, sender_id=None,
+                     create_date="2026-07-23", role="user")
+
+    def test_same_issuer_latest_first_limited_to_five(self):
+        self._insert_person("P001", "王小明-19.06")
+        self._insert_person("P002", "李大華")
+        for i in range(7):
+            self._create("P001", f"C4RC1000{i}")
+        self._create("P002", "ZZ1")
+        same, recent = recentTicketNos(self.conn, "P001")
+        self.assertTrue(same)
+        self.assertEqual([n for n, _ in recent],
+                         [f"C4RC1000{i}" for i in (6, 5, 4, 3, 2)])
+        self.assertEqual(recent[0][1], "王小明")     # 姓名去後綴
+
+    def test_falls_back_to_latest_overall_and_skips_deleted(self):
+        self._insert_person("P001", "王小明")
+        self._insert_person("P002", "李大華")
+        self._create("P001", "C4RC10001")
+        self._create("P001", "C4RC10002")
+        deleteTicket(self.conn, doc_id="2", role="user")
+        same, recent = recentTicketNos(self.conn, "P002")
+        self.assertFalse(same)
+        self.assertEqual(recent, [("C4RC10001", "王小明")])
+
+    def test_empty_table(self):
+        self.assertEqual(recentTicketNos(self.conn, "P001"), (False, []))
 
 
 class TestTicketCreate(TicketDbTestCase):
