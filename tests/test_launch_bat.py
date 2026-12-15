@@ -28,6 +28,7 @@ ENTRY = "Police-Entry-Manager.exe"
 
 class Site:
     def __init__(self, root: Path, bat_text: bytes = None):
+        self.root = root
         self.share = root / "網路 分享" / "公文 系統（測試）"
         self.appdata = root / "本機 資料"
         self.share.mkdir(parents=True)
@@ -269,15 +270,21 @@ def test_concurrent_launchers(site, has_local):
 
 # ── 9 不開測試開關：start 真的啟動且參數完整 ─────────────────
 
-def _command_lines_of(image_name):
+def _command_lines_under(image_name, root: Path):
+    """只回傳執行檔位於 root 底下的程序：使用者可能正開著同名的正式程式，不能波及。"""
     out = subprocess.run(
         ["powershell.exe", "-NoProfile", "-Command",
+         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
          f"Get-CimInstance Win32_Process -Filter \"Name='{image_name}'\" | "
-         "ForEach-Object { '{0}|{1}' -f $_.ProcessId, $_.CommandLine }"],
+         "ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine }"],
         capture_output=True, timeout=60)
-    text = out.stdout.decode("utf-8", errors="replace") if b"\x00" not in out.stdout \
-        else out.stdout.decode("utf-16-le")
-    return [line.split("|", 1) for line in text.splitlines() if "|" in line]
+    prefix = str(root).lower() + "\\"
+    found = []
+    for line in out.stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.split("|", 2)
+        if len(parts) == 3 and parts[1].lower().startswith(prefix):
+            found.append([parts[0], parts[2]])
+    return found
 
 
 def _start_and_read_command_line(site, fake_name):
@@ -291,7 +298,7 @@ def _start_and_read_command_line(site, fake_name):
     found = []
     try:
         for _ in range(50):
-            found = _command_lines_of(ENTRY)
+            found = _command_lines_under(ENTRY, site.root)
             if found:
                 break
             time.sleep(0.2)
