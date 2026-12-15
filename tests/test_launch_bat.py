@@ -342,3 +342,113 @@ def test_full_argument_only_touches_full(site):
     assert started == site.expect(site.local / FULL)
     assert not (site.local / ENTRY).exists()
 
+
+# ── 建捷徑模式（不帶參數），從本機管理共用以真的 UNC 路徑執行 ──
+
+FULL_LNK = "公文收發管理系統"
+ENTRY_LNK = "公文快速登錄系統"
+
+
+def _unc(path: Path) -> str:
+    drive, rest = os.path.splitdrive(str(path))
+    return rf"\\localhost\{drive[0]}${rest}"
+
+
+def _ps(script: str) -> str:
+    out = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + script],
+        capture_output=True, timeout=60)
+    assert out.returncode == 0, out.stderr.decode("utf-8", errors="replace")
+    return out.stdout.decode("utf-8").strip()
+
+
+def _make_lnk(lnk: Path, target: str):
+    _ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}'); "
+        f"$s.TargetPath = '{target}'; $s.Save()")
+
+
+def _read_lnk(lnk: Path) -> dict:
+    import json
+    return json.loads(_ps(
+        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}'); "
+        "@{TargetPath=$s.TargetPath; Arguments=$s.Arguments; WindowStyle=$s.WindowStyle; "
+        "IconLocation=$s.IconLocation; WorkingDirectory=$s.WorkingDirectory} | ConvertTo-Json"))
+
+
+def _create_shortcuts(site):
+    bat = _unc(site.bat)
+    result = subprocess.run(f'cmd /d /c ""{bat}""', stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr.decode("cp950", errors="replace")
+
+
+@pytest.fixture
+def unc_site(tmp_path):
+    if not os.path.isdir(_unc(tmp_path)):
+        pytest.skip("本機管理共用（\\\\localhost\\X$）無法存取")
+    return Site(tmp_path)
+
+
+def test_shortcuts_named_with_folder_and_point_to_bat(unc_site):
+    site = unc_site
+    folder = site.share.name
+    _create_shortcuts(site)
+    parent = site.share.parent
+    assert sorted(p.name for p in parent.glob("*.lnk")) == sorted(
+        [f"{FULL_LNK}（{folder}）.lnk", f"{ENTRY_LNK}（{folder}）.lnk"])
+    for lnk_name, arg, exe in ((FULL_LNK, "full", FULL), (ENTRY_LNK, "entry", ENTRY)):
+        lnk = _read_lnk(parent / f"{lnk_name}（{folder}）.lnk")
+        assert lnk["TargetPath"].lower() == _unc(site.bat).lower()
+        assert lnk["Arguments"] == arg
+        assert lnk["WindowStyle"] == 7
+        assert lnk["IconLocation"].lower() == (_unc(site.share / exe) + ",0").lower()
+        assert lnk["WorkingDirectory"] == ""
+
+
+def test_old_fixed_name_shortcut_removed_only_when_pointing_here(unc_site, tmp_path):
+    site = unc_site
+    parent = site.share.parent
+    _make_lnk(parent / f"{FULL_LNK}.lnk", _unc(site.share / FULL).upper())
+    elsewhere = tmp_path / "別處" / ENTRY
+    elsewhere.parent.mkdir()
+    shutil.copyfile(SYSTEM32 / "PING.EXE", elsewhere)
+    _make_lnk(parent / f"{ENTRY_LNK}.lnk", _unc(elsewhere))
+    _create_shortcuts(site)
+    assert not (parent / f"{FULL_LNK}.lnk").exists()
+    assert (parent / f"{ENTRY_LNK}.lnk").exists()
+
+
+def test_old_year_folder_gets_its_own_shortcuts(unc_site):
+    site = unc_site
+    _create_shortcuts(site)
+    old_year = site.share.parent / "公文 系統（舊年度）"
+    shutil.copytree(site.share, old_year)
+    old_site = SimpleSite(old_year)
+    _create_shortcuts(old_site)
+    parent = site.share.parent
+    names = sorted(p.name for p in parent.glob("*.lnk"))
+    assert len(names) == 4, names
+    lnk = _read_lnk(parent / f"{FULL_LNK}（{site.share.name}）.lnk")
+    assert lnk["TargetPath"].lower() == _unc(site.bat).lower()
+
+
+class SimpleSite:
+    def __init__(self, share: Path):
+        self.share = share
+        self.bat = share / "create_shared_shortcuts.bat"
+
+
+def test_shortcut_click_runs_launcher(unc_site):
+    """經由捷徑本身啟動：捷徑 → BAT（full）→ 記錄要開本機的完整版並帶網路上的資料夾。"""
+    site = unc_site
+    _create_shortcuts(site)
+    lnk = site.share.parent / f"{FULL_LNK}（{site.share.name}）.lnk"
+    subprocess.run(f'cmd /d /c start "" "{lnk}"', env=site.env(), timeout=60)
+    # 捷徑開的 cmd 沒有 /u：記錄是主控台字碼頁（OEM）編碼。
+    for _ in range(100):
+        if site.log.exists() and site.log.read_bytes().endswith(b"\n"):
+            break
+        time.sleep(0.2)
+    lines = site.log.read_bytes().decode("oem").splitlines()
+    assert lines == [f'"{site.local / FULL}" --db-dir "{_unc(site.share)}"']

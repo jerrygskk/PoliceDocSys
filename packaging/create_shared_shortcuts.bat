@@ -214,31 +214,60 @@ try {
         throw '找不到要建立捷徑的資料夾。'
     }
 
-    $fullDestination = Join-Path $parentDirectory '公文收發管理系統.lnk'
-    $entryDestination = Join-Path $parentDirectory '公文快速登錄系統.lnk'
-    if ((Test-Path -LiteralPath $fullDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $fullDestination) -and
-            -not (Test-Path -LiteralPath $fullDestination -PathType Leaf))) {
-        throw '公文收發管理系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    # 捷徑名稱帶資料夾名稱：舊年度資料夾與本年度放在同一層時，各自的捷徑不會互相覆蓋。
+    # ⚠️ 不可用 Split-Path -Leaf：Windows PowerShell 5.1 對 \\srv\share 會回空字串。
+    $folderName = $uncDirectory.TrimEnd([char] 92).Split([char] 92)[-1]
+    if ([string]::IsNullOrWhiteSpace($folderName)) {
+        throw '無法取得資料夾名稱。'
     }
-    if ((Test-Path -LiteralPath $entryDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $entryDestination) -and
-            -not (Test-Path -LiteralPath $entryDestination -PathType Leaf))) {
-        throw '公文快速登錄系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    $batPath = Join-Path $uncDirectory ([IO.Path]::GetFileName($env:PSD_BAT_FILE))
+    $shortcuts = @(
+        @{ Name = '公文收發管理系統'; Exe = $fullExe; Mode = 'full' },
+        @{ Name = '公文快速登錄系統'; Exe = $entryExe; Mode = 'entry' }
+    )
+    foreach ($item in $shortcuts) {
+        $item.Destination = Join-Path $parentDirectory ($item.Name + '（' + $folderName + '）.lnk')
+        if ((Test-Path -LiteralPath $item.Destination) -and
+                -not (Test-Path -LiteralPath $item.Destination -PathType Leaf)) {
+            throw ([IO.Path]::GetFileName($item.Destination) +
+                ' 已被資料夾或其他非檔案項目占用，請先移除。')
+        }
     }
 
+    # 捷徑執行本 BAT（最小化），由它把 exe 複製到本機後啟動；不設工作目錄，BAT 不依賴它。
     $shell = New-Object -ComObject WScript.Shell
-    $fullShortcut = $shell.CreateShortcut($fullDestination)
-    $fullShortcut.TargetPath = $fullExe
-    $fullShortcut.WorkingDirectory = $uncDirectory
-    $fullShortcut.IconLocation = $fullExe + ',0'
-    $fullShortcut.Save()
-    $entryShortcut = $shell.CreateShortcut($entryDestination)
-    $entryShortcut.TargetPath = $entryExe
-    $entryShortcut.WorkingDirectory = $uncDirectory
-    $entryShortcut.IconLocation = $entryExe + ',0'
-    $entryShortcut.Save()
+    foreach ($item in $shortcuts) {
+        $shortcut = $shell.CreateShortcut($item.Destination)
+        $shortcut.TargetPath = $batPath
+        $shortcut.Arguments = $item.Mode
+        $shortcut.WindowStyle = 7
+        $shortcut.IconLocation = $item.Exe + ',0'
+        $shortcut.Save()
+    }
+
+    # 舊版 BAT 建的固定名稱捷徑直接指向網路上的 exe，留著使用者會繼續點它；
+    # 只刪指向本資料夾的，指向別處或讀不出目標的不動。
+    $notRemoved = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $shortcuts) {
+        $oldPath = Join-Path $parentDirectory ($item.Name + '.lnk')
+        if (-not (Test-Path -LiteralPath $oldPath -PathType Leaf)) { continue }
+        try {
+            $oldTarget = [string] $shell.CreateShortcut($oldPath).TargetPath
+        } catch {
+            continue
+        }
+        if (-not $oldTarget.Equals($item.Exe, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        try {
+            Remove-Item -LiteralPath $oldPath -Force
+        } catch {
+            $notRemoved.Add($item.Name + '.lnk')
+        }
+    }
+
     [Console]::WriteLine('捷徑建立完成：' + $parentDirectory)
+    if ($notRemoved.Count -gt 0) {
+        [Console]::WriteLine('舊捷徑無法刪除，請手動移除：' + ($notRemoved -join '、'))
+    }
     exit 0
 } catch {
     $detail = $_.Exception.Message
