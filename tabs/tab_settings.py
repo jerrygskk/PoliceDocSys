@@ -27,7 +27,7 @@ from lib.base_tab import BaseTab
 from lib.auth_manager import AuthManager
 from lib.db_backup import formatDocCounts
 from lib.db_utils import (
-    getResourcePath,
+    getResourcePath, resolveDbDir,
     performYearEndReset, getSetting, ARCHIVE_ROOT_KEY,
     getConn, REWARD_ACTIVE_SQL, writeAudit, writeAuditSafe, buildDetail,
 )
@@ -964,7 +964,9 @@ class TabSettings(BaseTab):
             try:
                 env = os.environ.copy()
                 env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-                subprocess.Popen([sys.executable], env=env)
+                # 一律帶啟動時已固定的絕對路徑：exe 在本機時沒有它會找不到資料庫；
+                # 不原樣傳回 sys.argv，相對路徑在切換工作目錄後會被解讀到別處。
+                subprocess.Popen([sys.executable, "--db-dir", resolveDbDir()], env=env)
             except Exception:
                 msgWarning("請手動重啟",
                            "自動重啟失敗，請手動重新開啟程式。", self.tab_widget)

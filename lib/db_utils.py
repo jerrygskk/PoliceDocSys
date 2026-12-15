@@ -443,15 +443,39 @@ def friendlyErrorMessage(exc_type, exc_value):
 DEBUG_MODE = False
 
 
+_db_dir = None
+
+
+def resolveDbDir(argv=None):
+    """資料庫所在資料夾（絕對路徑）：`--db-dir` → 打包版 exe 旁 → 目前工作目錄。
+
+    第一次呼叫算出後就固定：打包版啟動時會切換工作目錄，相對的 `--db-dir`
+    若每次重算，前後會指到不同位置。
+    """
+    global _db_dir
+    if _db_dir is None:
+        args = list(sys.argv if argv is None else argv)[1:]
+        chosen = None
+        if "--db-dir" in args:
+            i = args.index("--db-dir")
+            if i + 1 < len(args) and args[i + 1]:
+                chosen = args[i + 1]
+        if chosen is None:
+            if getattr(sys, 'frozen', False):
+                chosen = os.path.dirname(sys.executable)
+            else:
+                chosen = '.'
+        _db_dir = os.path.abspath(chosen)
+    return _db_dir
+
+
 def getResourcePath(relative_path):
     """
-    - dbfile.db：永遠從 exe 所在目錄讀（真實資料）
+    - dbfile.db：在 resolveDbDir() 的資料夾（真實資料，不打包）
     - 其他（.ui, .svg）：打包後從 _MEIPASS，開發時從當前目錄
     """
     if relative_path == 'dbfile.db':
-        if getattr(sys, 'frozen', False):
-            return os.path.join(os.path.dirname(sys.executable), relative_path)
-        return os.path.join(os.path.abspath('.'), relative_path)
+        return os.path.join(resolveDbDir(), relative_path)
 
     if hasattr(sys, '_MEIPASS'):
         return os.path.join(sys._MEIPASS, relative_path)
