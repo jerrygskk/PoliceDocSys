@@ -5,7 +5,12 @@ rem a BOM breaks the first line with no usable error message.
 rem IMPORTANT: the cmd section above "# POWERSHELL-BEGIN" must stay ASCII-only.
 rem cmd reads it with the OEM code page (CP950 here), and UTF-8 Chinese bytes
 rem can decode into "&" or "|", which cmd then treats as a command separator.
+rem Two modes: no argument = create the two shortcuts (admin, once);
+rem "full" / "entry" = what the shortcuts run: copy the exe to this PC when
+rem the share copy changed, then start the local copy with --db-dir.
 setlocal
+if /i "%~1"=="full" goto :LAUNCH
+if /i "%~1"=="entry" goto :LAUNCH
 
 set "PSD_SOURCE_DIR=%~dp0"
 set "PSD_BAT_FILE=%~f0"
@@ -16,6 +21,97 @@ set "PSD_EXIT=%ERRORLEVEL%"
 echo.
 pause
 exit /b %PSD_EXIT%
+
+:LAUNCH
+rem Built-in cmd commands only, no messages: this runs minimized on every click.
+rem Never rely on the current directory: started from UNC, cmd switches to C:\Windows.
+rem SRC must not end with "\": the exe would read \" as an escaped quote.
+set "SRC=%~dp0"
+set "SRC=%SRC:~0,-1%"
+set "EXE=Police-Entry-Manager.exe"
+if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
+if not defined ProgramData goto :RUN_SHARE
+rem One copy per PC: under LOCALAPPDATA every Windows account kept its own copy.
+set "DST=%ProgramData%\PoliceDocSys"
+if not exist "%SRC%\%EXE%" goto :RUN_FALLBACK
+rem ProgramData lets other accounts only read what one account created, so the
+rem creator opens the folder to every signed-in account (Authenticated Users,
+rem which includes domain accounts); otherwise nobody else could update the copy.
+if not exist "%DST%\" mkdir "%DST%" 2>nul && icacls "%DST%" /grant "*S-1-5-11:(OI)(CI)M" /q >nul 2>nul
+if not exist "%DST%\" goto :RUN_SHARE
+
+rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error.
+robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 /NJH /NJS /NFL /NDL /NP >nul 2>nul
+set "RC=%ERRORLEVEL%"
+if %RC% GEQ 8 goto :RUN_FALLBACK
+call :CHECK_EXE
+if "%RC%"=="0" if defined ISEXE goto :RUN_LOCAL
+
+rem Claim a private number with mkdir (only one process can create a folder):
+rem %RANDOM% is identical for every cmd started in the same second.
+set /a N=0
+:CLAIM
+set /a N+=1
+if %N% GTR 20 goto :RUN_FALLBACK
+set "T=%RANDOM%%N%"
+if exist "%DST%\%EXE%.%T%.new" goto :CLAIM
+if exist "%DST%\%EXE%.%T%.old" goto :CLAIM
+mkdir "%DST%\%EXE%.%T%.claim" 2>nul || goto :CLAIM
+
+rem A running exe cannot be overwritten but can be renamed: copy to .new,
+rem rename the current one to .old, then rename .new into place.
+copy /y "%SRC%\%EXE%" "%DST%\%EXE%.%T%.new" >nul 2>nul || goto :SWAP_FAILED
+if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_FAILED
+call :CHECK_EXE
+if not defined ISEXE goto :SWAP_IN
+ren "%DST%\%EXE%" "%EXE%.%T%.old" 2>nul
+if not exist "%DST%\%EXE%.%T%.old" goto :SWAP_FAILED
+:SWAP_IN
+ren "%DST%\%EXE%.%T%.new" "%EXE%" 2>nul
+if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_DONE
+rem Swap-in failed. If another launcher already put a file in place keep it,
+rem otherwise put our .old back.
+call :CHECK_EXE
+if not defined ISEXE if exist "%DST%\%EXE%.%T%.old" ren "%DST%\%EXE%.%T%.old" "%EXE%" 2>nul
+:SWAP_FAILED
+del /f /q "%DST%\%EXE%.%T%.new" 2>nul
+rmdir "%DST%\%EXE%.%T%.claim" 2>nul
+goto :RUN_FALLBACK
+:SWAP_DONE
+rmdir "%DST%\%EXE%.%T%.claim" 2>nul
+goto :RUN_LOCAL
+
+:RUN_FALLBACK
+call :CHECK_EXE
+if not defined ISEXE goto :RUN_SHARE
+:RUN_LOCAL
+call :CHECK_EXE
+if not defined ISEXE goto :RUN_SHARE
+rem Old copies still running cannot be deleted; they go on a later click.
+del /q "%DST%\*.old" 2>nul
+set "RUN=%DST%\%EXE%"
+goto :START
+:RUN_SHARE
+set "RUN=%SRC%\%EXE%"
+:START
+rem Test switch: record what would be started instead of starting it.
+rem No start /D: it fails outright when that folder does not exist.
+if not defined PSD_LAUNCH_DRYRUN_LOG goto :START_REAL
+>>"%PSD_LAUNCH_DRYRUN_LOG%" echo "%RUN%" --db-dir "%SRC%"
+exit /b 0
+:START_REAL
+start "" "%RUN%" --db-dir "%SRC%"
+exit /b 0
+
+:CHECK_EXE
+rem ISEXE=1 only when the local exe exists as a file. Read the attributes:
+rem if exist "P\" is also true for files under some folders (seen under
+rem LOCALAPPDATA on Windows 11).
+set "ISEXE="
+set "ATTR="
+for %%F in ("%DST%\%EXE%") do set "ATTR=%%~aF"
+if defined ATTR if /i not "%ATTR:~0,1%"=="d" set "ISEXE=1"
+exit /b 0
 
 # POWERSHELL-BEGIN
 $ErrorActionPreference = 'Stop'
@@ -126,31 +222,63 @@ try {
         throw '找不到要建立捷徑的資料夾。'
     }
 
-    $fullDestination = Join-Path $parentDirectory '公文收發管理系統.lnk'
-    $entryDestination = Join-Path $parentDirectory '公文快速登錄系統.lnk'
-    if ((Test-Path -LiteralPath $fullDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $fullDestination) -and
-            -not (Test-Path -LiteralPath $fullDestination -PathType Leaf))) {
-        throw '公文收發管理系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    # 捷徑名稱帶資料夾名稱：舊年度資料夾與本年度放在同一層時，各自的捷徑不會互相覆蓋。
+    # ⚠️ 不可用 Split-Path -Leaf：Windows PowerShell 5.1 對 \\srv\share 會回空字串。
+    $folderName = $uncDirectory.TrimEnd([char] 92).Split([char] 92)[-1]
+    if ([string]::IsNullOrWhiteSpace($folderName)) {
+        throw '無法取得資料夾名稱。'
     }
-    if ((Test-Path -LiteralPath $entryDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $entryDestination) -and
-            -not (Test-Path -LiteralPath $entryDestination -PathType Leaf))) {
-        throw '公文快速登錄系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    $batPath = Join-Path $uncDirectory ([IO.Path]::GetFileName($env:PSD_BAT_FILE))
+    $shortcuts = @(
+        @{ Name = '公文收發管理系統'; Exe = $fullExe; Mode = 'full' },
+        @{ Name = '公文快速登錄系統'; Exe = $entryExe; Mode = 'entry' }
+    )
+    foreach ($item in $shortcuts) {
+        $item.Destination = Join-Path $parentDirectory ($item.Name + '（' + $folderName + '）.lnk')
+        if ((Test-Path -LiteralPath $item.Destination) -and
+                -not (Test-Path -LiteralPath $item.Destination -PathType Leaf)) {
+            throw ([IO.Path]::GetFileName($item.Destination) +
+                ' 已被資料夾或其他非檔案項目占用，請先移除。')
+        }
     }
 
+    # 捷徑執行本 BAT（最小化），由它把 exe 複製到本機後啟動；不設工作目錄，BAT 不依賴它。
+    # 圖示取本機複本（位置須與 :LAUNCH 的 DST 一致）：指向網路上的 exe 時，伺服器本機建的捷徑
+    # 會被存成 \\%COMPUTERNAME%\…，或以 IP 連線時，檔案總管都顯示空白。各電腦第一次啟動前是空白。
+    $localDirectory = Join-Path $env:ProgramData 'PoliceDocSys'
     $shell = New-Object -ComObject WScript.Shell
-    $fullShortcut = $shell.CreateShortcut($fullDestination)
-    $fullShortcut.TargetPath = $fullExe
-    $fullShortcut.WorkingDirectory = $uncDirectory
-    $fullShortcut.IconLocation = $fullExe + ',0'
-    $fullShortcut.Save()
-    $entryShortcut = $shell.CreateShortcut($entryDestination)
-    $entryShortcut.TargetPath = $entryExe
-    $entryShortcut.WorkingDirectory = $uncDirectory
-    $entryShortcut.IconLocation = $entryExe + ',0'
-    $entryShortcut.Save()
+    foreach ($item in $shortcuts) {
+        $shortcut = $shell.CreateShortcut($item.Destination)
+        $shortcut.TargetPath = $batPath
+        $shortcut.Arguments = $item.Mode
+        $shortcut.WindowStyle = 7
+        $shortcut.IconLocation = (Join-Path $localDirectory ([IO.Path]::GetFileName($item.Exe))) + ',0'
+        $shortcut.Save()
+    }
+
+    # 舊版 BAT 建的固定名稱捷徑直接指向網路上的 exe，留著使用者會繼續點它；
+    # 只刪指向本資料夾的，指向別處或讀不出目標的不動。
+    $notRemoved = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $shortcuts) {
+        $oldPath = Join-Path $parentDirectory ($item.Name + '.lnk')
+        if (-not (Test-Path -LiteralPath $oldPath -PathType Leaf)) { continue }
+        try {
+            $oldTarget = [string] $shell.CreateShortcut($oldPath).TargetPath
+        } catch {
+            continue
+        }
+        if (-not $oldTarget.Equals($item.Exe, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        try {
+            Remove-Item -LiteralPath $oldPath -Force
+        } catch {
+            $notRemoved.Add($item.Name + '.lnk')
+        }
+    }
+
     [Console]::WriteLine('捷徑建立完成：' + $parentDirectory)
+    if ($notRemoved.Count -gt 0) {
+        [Console]::WriteLine('舊捷徑無法刪除，請手動移除：' + ($notRemoved -join '、'))
+    }
     exit 0
 } catch {
     $detail = $_.Exception.Message

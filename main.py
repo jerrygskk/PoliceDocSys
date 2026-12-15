@@ -4,6 +4,9 @@ import importlib
 import traceback
 import logging
 
+# 必須在下方 import 期間的 _setup_error_handler() 之前：error.log 跟著資料庫走。
+from lib.db_utils import resolveDbDir
+
 # 壓掉 Qt DirectWrite 字型警告（MS Sans Serif 找不到屬正常現象，不影響功能）
 os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.fonts.warning=false")
 
@@ -16,10 +19,8 @@ def _setup_error_handler(product_name=None):
     if product_name is None:
         product_name = os.environ.get(
             "POLICE_DOCSYS_PRODUCT_NAME", "公文收發管理系統")
-    log_path = os.path.join(
-        os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else __file__),
-        'error.log'
-    )
+    # 放資料庫旁：從捷徑啟動時 exe 在本機、資料庫在網路上，log 要讓維護人員在網路上拿得到。
+    log_path = os.path.join(resolveDbDir(), 'error.log')
     # 單檔輪替：超過上限就把現檔改名 .old（只留一份），避免長期現場無限增長。
     # 全程靜默——輪替失敗絕不能擋住錯誤記錄本身。
     try:
@@ -30,12 +31,17 @@ def _setup_error_handler(product_name=None):
             os.replace(log_path, old)
     except OSError:
         pass
-    logging.basicConfig(
-        filename=log_path,
-        level=logging.ERROR,
-        format='%(asctime)s %(levelname)s\n%(message)s\n' + '-'*60,
-        encoding='utf-8',
-    )
+    # 開檔失敗（網路斷、沒有寫入權限）就不掛檔案紀錄：這裡在 import 期間執行，
+    # 拋錯會讓程式無聲消失，走不到 runApplication 的「找不到資料庫」提示。
+    try:
+        logging.basicConfig(
+            filename=log_path,
+            level=logging.ERROR,
+            format='%(asctime)s %(levelname)s\n%(message)s\n' + '-'*60,
+            encoding='utf-8',
+        )
+    except OSError:
+        pass
 
     def _handle_exception(exc_type, exc_value, exc_tb):
         if issubclass(exc_type, KeyboardInterrupt):
@@ -795,7 +801,38 @@ def _installChineseTranslator(app) -> bool:
     return False
 
 
+def _chdirToDbDir():
+    """打包版把工作目錄切到資料庫所在資料夾。
+
+    歸檔根目錄、異地備份等設定可以填相對路徑，一直以來都以資料庫所在資料夾為準；
+    exe 改從本機執行後若不切換，就會改指到本機。切換失敗略過，交給找不到資料庫的檢查。
+    原始碼執行不切換：開發一律從專案根目錄啟動。
+    """
+    if not getattr(sys, 'frozen', False):
+        return
+    try:
+        os.chdir(resolveDbDir())
+    except OSError:
+        pass
+
+
+def _blockIfDbMissing(db_path) -> bool:
+    """資料庫檔不存在就提示並回 True（呼叫端結束程式）。
+
+    必須在磁碟空間檢查、鎖檔、備份、建表之前：SQLite 連線遇到不存在的檔案會靜默
+    建一份空資料庫，使用者在空庫登錄，資料就分家了（例如直接雙擊本機那支 exe）。
+    """
+    if os.path.isfile(db_path):
+        return False
+    from ui_utils import msgCritical as _msgCritical
+    _msgCritical("找不到資料庫",
+                 f"找不到資料庫檔案：\n{db_path}\n\n"
+                 "請從網路上的系統捷徑開啟；若已從捷徑開啟，請確認網路連線正常。")
+    return True
+
+
 def runApplication(profile: AppProfile = FULL_PROFILE) -> int:
+    _chdirToDbDir()
     # 共用入口依 profile 重設未捕捉例外來源，避免獨立版記成完整版產品。
     _setup_error_handler(profile.product_name)
     app = QApplication(sys.argv)
@@ -810,6 +847,8 @@ def runApplication(profile: AppProfile = FULL_PROFILE) -> int:
     app.setWindowIcon(QIcon(icon_path))
 
     db_path = getResourcePath("dbfile.db")
+    if _blockIfDbMissing(db_path):
+        return 1
 
     # ── 磁碟空間檢查（純勸導，不擋死）：暫存碟（onefile 解壓）＋ DB 碟（本體與備份）
     #    兩者可能不同顆（DB 常在網路碟），各查各的門檻；訊息帶實際磁碟代號。
