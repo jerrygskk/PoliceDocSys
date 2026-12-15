@@ -31,7 +31,8 @@ set "SRC=%SRC:~0,-1%"
 set "EXE=Police-Entry-Manager.exe"
 if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
 if not defined LOCALAPPDATA goto :RUN_SHARE
-set "DST=%LOCALAPPDATA%\PoliceDocSys"
+rem Under Programs: Explorer shows no shortcut icon from an exe directly under LOCALAPPDATA.
+set "DST=%LOCALAPPDATA%\Programs\PoliceDocSys"
 if not exist "%SRC%\%EXE%" goto :RUN_FALLBACK
 if not exist "%DST%\" mkdir "%DST%" 2>nul
 if not exist "%DST%\" goto :RUN_SHARE
@@ -40,9 +41,7 @@ rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error
 robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 /NJH /NJS /NFL /NDL /NP >nul 2>nul
 set "RC=%ERRORLEVEL%"
 if %RC% GEQ 8 goto :RUN_FALLBACK
-rem "exists" must mean a file: if exist is also true for a folder of that name.
-set "ISEXE="
-if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+call :CHECK_EXE
 if "%RC%"=="0" if defined ISEXE goto :RUN_LOCAL
 
 rem Claim a private number with mkdir (only one process can create a folder):
@@ -60,8 +59,7 @@ rem A running exe cannot be overwritten but can be renamed: copy to .new,
 rem rename the current one to .old, then rename .new into place.
 copy /y "%SRC%\%EXE%" "%DST%\%EXE%.%T%.new" >nul 2>nul || goto :SWAP_FAILED
 if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_FAILED
-set "ISEXE="
-if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+call :CHECK_EXE
 if not defined ISEXE goto :SWAP_IN
 ren "%DST%\%EXE%" "%EXE%.%T%.old" 2>nul
 if not exist "%DST%\%EXE%.%T%.old" goto :SWAP_FAILED
@@ -70,8 +68,7 @@ ren "%DST%\%EXE%.%T%.new" "%EXE%" 2>nul
 if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_DONE
 rem Swap-in failed. If another launcher already put a file in place keep it,
 rem otherwise put our .old back.
-set "ISEXE="
-if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+call :CHECK_EXE
 if not defined ISEXE if exist "%DST%\%EXE%.%T%.old" ren "%DST%\%EXE%.%T%.old" "%EXE%" 2>nul
 :SWAP_FAILED
 del /f /q "%DST%\%EXE%.%T%.new" 2>nul
@@ -82,12 +79,10 @@ rmdir "%DST%\%EXE%.%T%.claim" 2>nul
 goto :RUN_LOCAL
 
 :RUN_FALLBACK
-set "ISEXE="
-if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+call :CHECK_EXE
 if not defined ISEXE goto :RUN_SHARE
 :RUN_LOCAL
-set "ISEXE="
-if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+call :CHECK_EXE
 if not defined ISEXE goto :RUN_SHARE
 rem Old copies still running cannot be deleted; they go on a later click.
 del /q "%DST%\*.old" 2>nul
@@ -103,6 +98,15 @@ if not defined PSD_LAUNCH_DRYRUN_LOG goto :START_REAL
 exit /b 0
 :START_REAL
 start "" "%RUN%" --db-dir "%SRC%"
+exit /b 0
+
+:CHECK_EXE
+rem ISEXE=1 only when the local exe exists as a file. Read the attributes:
+rem if exist "P\" is also true for files under LOCALAPPDATA (seen on Windows 11).
+set "ISEXE="
+set "ATTR="
+for %%F in ("%DST%\%EXE%") do set "ATTR=%%~aF"
+if defined ATTR if /i not "%ATTR:~0,1%"=="d" set "ISEXE=1"
 exit /b 0
 
 # POWERSHELL-BEGIN
@@ -235,13 +239,17 @@ try {
     }
 
     # 捷徑執行本 BAT（最小化），由它把 exe 複製到本機後啟動；不設工作目錄，BAT 不依賴它。
+    # 圖示取本機複本（位置須與 :LAUNCH 的 DST 一致）：指向網路上的 exe 時，伺服器本機建的捷徑
+    # 會被存成 \\%COMPUTERNAME%\…，或以 IP 連線時，檔案總管都顯示空白。WScript 會把本機路徑
+    # 另存成 %USERPROFILE%\… 的可展開版本，各電腦顯示時換成自己的路徑；第一次啟動前是空白。
+    $localDirectory = Join-Path $env:LOCALAPPDATA 'Programs\PoliceDocSys'
     $shell = New-Object -ComObject WScript.Shell
     foreach ($item in $shortcuts) {
         $shortcut = $shell.CreateShortcut($item.Destination)
         $shortcut.TargetPath = $batPath
         $shortcut.Arguments = $item.Mode
         $shortcut.WindowStyle = 7
-        $shortcut.IconLocation = $item.Exe + ',0'
+        $shortcut.IconLocation = (Join-Path $localDirectory ([IO.Path]::GetFileName($item.Exe))) + ',0'
         $shortcut.Save()
     }
 

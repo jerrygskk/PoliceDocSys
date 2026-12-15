@@ -699,7 +699,7 @@ python tools/check_bundle_deps.py
 
 ### 注意事項
 
-- `dbfile.db` 不打包，與 exe 同資料夾（真實資料）；例外是從共用捷徑啟動：exe 在本機 `%LOCALAPPDATA%\PoliceDocSys`、資料庫在網路上，以 `--db-dir` 指定（見下方「本機啟動與自動更新」）
+- `dbfile.db` 不打包，與 exe 同資料夾（真實資料）；例外是從共用捷徑啟動：exe 在本機 `%LOCALAPPDATA%\Programs\PoliceDocSys`、資料庫在網路上，以 `--db-dir` 指定（見下方「本機啟動與自動更新」）
 - 共用 icon（`arrow`／`icon_pdf`／`icon_archive`／`icon_paper`／`icon_help`／勾選框的 `chk_check`／`chk_check_disabled`／`chk_dash`，後三者由 `lib/theme.py` 與 `settle_dialog` 的 QSS `image:` 引用，漏登記 qrc 時 Qt 不報錯、只是不畫勾）及 `res/buttons/*.svg`（`:/btn/`）、`res/tabs/*.svg`（`:/tab/`）已透過 `resources_rc.py` 內嵌、不需 `--add-data`；改了要重編 qrc（`pyside6-rcc res/resources.qrc -o res/resources_rc.py`）。`res/buttons/*.svg`／`res/tabs/*.svg` 由 `tools/gen_buttons.py` 產出
 - **build 前先砍 `build/`／`dist/`**（`--clean` 只清 PyInstaller 快取，不清舊產物）。⚠️ **build 一律用 PowerShell tool 執行**
 - ⚠️ **跨年度重啟**：onefile 版重啟新程序前必設 `PYINSTALLER_RESET_ENVIRONMENT=1`（否則 `Failed to load Python DLL`／`unicodedata` 缺，`_restartApp()` 已處理，見 PITFALLS PKG 組）
@@ -755,15 +755,16 @@ python tools/check_bundle_deps.py
 
 ### 本機啟動與自動更新（BAT 啟動模式）
 
-onefile exe 約 30MB，放在 SMB 上每次開啟都要經網路整份讀完。共用捷徑因此改為執行 `create_shared_shortcuts.bat full`（或 `entry`）：網路上的 exe 有變動才複製到 `%LOCALAPPDATA%\PoliceDocSys`（不帶版號），平常都從本機開，`--db-dir` 指回網路上的資料夾。資料庫、鎖檔、備份、error.log 都仍在網路上（全部以 `db_path` 為準）。
+onefile exe 約 30MB，放在 SMB 上每次開啟都要經網路整份讀完。共用捷徑因此改為執行 `create_shared_shortcuts.bat full`（或 `entry`）：網路上的 exe 有變動才複製到 `%LOCALAPPDATA%\Programs\PoliceDocSys`（不帶版號），平常都從本機開，`--db-dir` 指回網路上的資料夾。資料庫、鎖檔、備份、error.log 都仍在網路上（全部以 `db_path` 為準）。
 
 - **判斷要不要更新**：`robocopy 網路 本機 exe名 /L` 只比對大小與修改時間，結束碼 0＝相同、1～7＝不同（含本機沒有）、8 以上＝錯誤。進版、重新 build、退版都會讓 exe 改變，不需要另外的版本檔。兩支各自比對：點完整版只更新完整版
 - **執行中也能更新**：執行中的 exe 不能覆蓋但能改名。流程是複製成 `exe.號碼.new` → 舊檔改名 `exe.號碼.old` → `.new` 改正名；任一步失敗就回復，改開本機舊版，本機沒有就開網路上那支。`.old` 在下次開本機程式前整批刪（執行中的刪不掉，再下次）
 - **號碼用 `mkdir 名稱.claim` 搶**：cmd 的 `%RANDOM%` 以秒為種子，同一秒開的 cmd 完全相同（實測）。同名資料夾只有一個建得起來，搶不到就換下一個。BAT 被中途強制結束才會留下 `.new`／`.claim`，不清
-- **「本機 exe 存在」一律判斷為檔案**：`if exist "P"` 遇到同名資料夾也成立，寫成 `if exist "P" if not exist "P\" set ISEXE=1`；不可寫成帶 `else` 的巢狀 `if`（`else` 只配內層）
+- **「本機 exe 存在」一律判斷為檔案，用屬性判斷**：統一走 `:CHECK_EXE`，以 `for %%F in ("路徑") do set "ATTR=%%~aF"` 取屬性，非空且第一碼不是 `d` 才算。`if exist "P\"` 在真的 `AppData\Local` 底下對檔案也成立（Windows 11 實測，原因未查到），會讓 BAT 永遠改開網路上那支；暫存目錄在其他磁碟重現不了，所以 `test_local_copy_under_real_localappdata_is_used` 把本機資料夾放在真的 LOCALAPPDATA 底下（PITFALLS PKG-13）
 - **啟動段落限制**：`# POWERSHELL-BEGIN` 以上只能有 ASCII（cmd 以 CP950 讀檔），所以不放中文、不顯示訊息；不依賴工作目錄（從 UNC 啟動時 cmd 會切到 `C:\Windows`）；`start` 不帶 `/D`（目錄不存在時直接失敗）；`--db-dir` 的值去掉結尾 `\`（見 PITFALLS PKG-7）
 - **程式端**：打包版啟動時先把工作目錄切到資料庫所在資料夾（§10「啟動時的資料庫位置」）；找不到資料庫就提示並結束，不會建空庫；重啟時帶 `--db-dir` 與已固定的絕對路徑
 - **測試開關**：環境變數 `PSD_LAUNCH_DRYRUN_LOG` 有值時不真的 `start`，改把「exe 完整路徑＋參數」附加寫進該檔。只蓋住啟動那一行，比對與檔案操作照常。測試在 `tests/test_launch_bat.py`（packaging 層），建捷徑模式的測試經 `\\localhost\X$` 管理共用以真的 UNC 路徑執行，存取不到就 skip
+- **捷徑圖示取本機複本、複本放 `Programs` 底下**：圖示指向網路上的 exe 時，在伺服器本機建的捷徑會被 Windows 存成 `\\%COMPUTERNAME%\…`，以 IP 連線建的也一樣，檔案總管都顯示空白（實測）。改指向本機複本後，WScript 會另存 `%USERPROFILE%\…` 的可展開路徑，各電腦顯示時換成自己的；但 exe 直接放在 `%LOCALAPPDATA%\資料夾` 底下時檔案總管不顯示它的圖示，放 `%LOCALAPPDATA%\Programs\資料夾` 才會（同一個檔案實測，原因未查到）。所以 BAT 的 `DST` 與 PowerShell 段落的 `$localDirectory` 必須一致。第一次啟動前本機還沒有 exe，圖示是空白的
 - **第一次升級到這個做法**：網路上的兩支 exe 與 BAT 都要換，再雙擊**新的** BAT 重建捷徑；只換 exe、用舊 BAT 重建，捷徑仍直接指向網路上的 exe，不會變快
 - 已知不處理：管理者正在換網路上的 exe 時有人點捷徑，可能複製到上傳中的檔案（README 請管理者在下班時間更換）；分享根目錄（`\\伺服器\分享`）的捷徑命名無法用管理共用模擬，靠上機實測
 
@@ -775,7 +776,7 @@ onefile exe 約 30MB，放在 SMB 上每次開啟都要經網路整份讀完。�
 
 | 版本 | 摘要 |
 |------|------|
-| v1.2.18 | **共用捷徑改為自動複製程式到本機執行（預先發行，待現場驗證），無 schema 變動**。現場 exe 放在 SMB 上，onefile 30MB 每次開啟都要經網路整份讀完，網速慢時非常慢。①`create_shared_shortcuts.bat` 一檔兩用：捷徑帶 `full`／`entry` 執行 BAT，網路上的 exe 有變動（`robocopy /L` 比大小與時間）才複製到 `%LOCALAPPDATA%\PoliceDocSys`，再以 `--db-dir` 指回網路上的資料夾開本機那支；執行中也能換版（.new→改名 .old→換上），失敗就回復並改開舊版或網路上那支。②捷徑名稱帶資料夾名稱，舊年度資料夾的捷徑不再蓋掉本年度；新 BAT 會刪掉指向本資料夾的舊固定名稱捷徑。③程式端：資料庫位置改由 `--db-dir` 決定，找不到資料庫就擋下（不再靜默建空庫）、error.log 改放資料庫旁、打包版啟動時工作目錄切到資料庫所在資料夾、重啟帶已固定的絕對路徑（見 §7「本機啟動與自動更新」、§10「啟動時的資料庫位置」）。第一次升級要連 BAT 一起換並重建捷徑。PITFALLS 新增 PKG-7～11。pytest 1268＋58＋17。 |
+| v1.2.18 | **共用捷徑改為自動複製程式到本機執行（預先發行，待現場驗證），無 schema 變動**。現場 exe 放在 SMB 上，onefile 30MB 每次開啟都要經網路整份讀完，網速慢時非常慢。①`create_shared_shortcuts.bat` 一檔兩用：捷徑帶 `full`／`entry` 執行 BAT，網路上的 exe 有變動（`robocopy /L` 比大小與時間）才複製到 `%LOCALAPPDATA%\Programs\PoliceDocSys`（捷徑圖示也取這份；放 `Programs` 底下檔案總管才顯示，PITFALLS PKG-12）；本機 exe 是否存在以屬性判斷（PKG-13），再以 `--db-dir` 指回網路上的資料夾開本機那支；執行中也能換版（.new→改名 .old→換上），失敗就回復並改開舊版或網路上那支。②捷徑名稱帶資料夾名稱，舊年度資料夾的捷徑不再蓋掉本年度；新 BAT 會刪掉指向本資料夾的舊固定名稱捷徑。③程式端：資料庫位置改由 `--db-dir` 決定，找不到資料庫就擋下（不再靜默建空庫）、error.log 改放資料庫旁、打包版啟動時工作目錄切到資料庫所在資料夾、重啟帶已固定的絕對路徑（見 §7「本機啟動與自動更新」、§10「啟動時的資料庫位置」）。第一次升級要連 BAT 一起換並重建捷徑。PITFALLS 新增 PKG-7～11。pytest 1268＋58＋17。 |
 | v1.2.17 | **罰單登錄掃描編號格式提醒，無 schema 變動**。現場用掃描槍登錄時曾在編號 C 前面多讀一個數字，9 碼變 10 碼，剛好與另一種 10 碼格式同長，最少字數、英數格式、唯一性都擋不到。①登錄頁送出前比對編號外觀，三種情況跳確認框：第一個字不是英文字母；長度與比對對象最近 5 張都不同；英數排列與上一張不同。比對對象先取同一開立人員，該員無資料才改取整張表最新登錄的（見 §10「罰單掃描編號格式提醒」）。②只提醒不擋（換本、新格式都合法），刻意不放進三個寫入入口；修改彈窗與瀏覽頁編輯不比對。③確認框預設按鈕為「重新輸入」，掃描槍自帶的 Enter 不會落在「仍要登錄」（PITFALLS QTW-16）；公版 `confirmBox` 的此行為由 `test_dialog_smoke` 的 `TestConfirmBoxScannerEnter` 用真確認框守著。HELP 罰單頁與速查卡同步（QUICKSTART PDF 需重產）。pytest 1237＋49＋17。 |
 | v1.2.16 | **刑案報案人改必填（新增「無報案人」勾選）、深色模式文字看不見與右鍵選單用語修正，無 schema 變動**。①現場需求：報案人原為選填，常漏填增加歸檔負擔。陳報頁（`Layout3.ui` row3 col9 `crim_no_reporter`）、刑案編輯彈窗（`CriminalEditDialog`，陳報／歸檔／資料庫瀏覽共用）與一般轉刑案的補填視窗（`ConvertDialog`）三處報案人欄旁新增「無報案人」，預設不勾；未勾且報案人空白即列入「欄位未填」擋下；勾選則報案人欄反灰清空、存 NULL。陳報頁「清除表單」恢復不勾，唯讀鎖重套（`_applyInputLock`）不會把反灰的報案人欄重新啟用；編輯彈窗載入報案人空白的舊資料時自動勾上，避免舊資料無法存檔。HELP 刑案陳報重點同步改寫（QUICKSTART PDF 需重產）。新增測試於 `test_report_input_mode`／`test_report_mode_switch`／`test_dialog_smoke`；日期防呆與結算兩支 pilot 補填報案人（結算 pilot 漏補時五項找不到刑案列）。②Windows 深色模式下 Qt 系統 palette 文字色變白，而 `APPLE_STYLE` 寫死淺色底，未點名文字色的預覽表格、多行文字框、數字框、群組框標題畫成白底白字；`lib/theme.apply_light_palette` 讓整支程式固定淺色 palette（含 Qt 6.8+ 的 colorScheme），兩支 exe 共用（PITFALLS QSS-9）。同批把測試對 `AuthManager` 單例 `role_changed` 的拆線收進根 conftest 的 autouse fixture（TST-6）。③載入 Qt 官方繁中翻譯後捲軸右鍵選單詞不達意（「在此捲動」「頁面上方」），`main.py` 的 `WORDING_FIX` 改寫成 Windows `user32.dll.mui` 的正式用語（捲動到這裡、頂端、上一頁、全選…）。pytest 1222＋49＋17。 |
 

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from ctypes import wintypes
 from pathlib import Path
 
@@ -27,13 +28,13 @@ ENTRY = "Police-Entry-Manager.exe"
 # ── 環境 ───────────────────────────────────────────────────────
 
 class Site:
-    def __init__(self, root: Path, bat_text: bytes = None):
+    def __init__(self, root: Path, bat_text: bytes = None, appdata: Path = None):
         self.root = root
         self.share = root / "網路 分享" / "公文 系統（測試）"
-        self.appdata = root / "本機 資料"
+        self.appdata = appdata or root / "本機 資料"
         self.share.mkdir(parents=True)
         self.appdata.mkdir()
-        self.local = self.appdata / "PoliceDocSys"
+        self.local = self.appdata / "Programs" / "PoliceDocSys"
         self.bat = self.share / "create_shared_shortcuts.bat"
         self.bat.write_bytes(bat_text if bat_text is not None else REPO_BAT.read_bytes())
         self.log = root / "dryrun.log"
@@ -78,6 +79,18 @@ class Site:
 @pytest.fixture
 def site(tmp_path):
     return Site(tmp_path)
+
+
+def test_local_copy_under_real_localappdata_is_used(tmp_path):
+    # 真的 AppData\Local 底下，if exist "檔案\" 也成立（Windows 11 實測），
+    # 暫存目錄在 D: 重現不了，所以本機資料夾放在真的 LOCALAPPDATA 底下的亂數資料夾。
+    real = Path(os.environ["LOCALAPPDATA"]) / f"psd-launch-test-{uuid.uuid4().hex}"
+    try:
+        site = Site(tmp_path, appdata=real)
+        assert site.run("entry") == site.expect(site.local / ENTRY)
+        assert site.run("entry") == site.expect(site.local / ENTRY)
+    finally:
+        shutil.rmtree(real, ignore_errors=True)
 
 
 def _touch(path: Path, delta_seconds: float):
@@ -183,6 +196,7 @@ def test_share_exe_missing_and_no_local_runs_share_path(site):
 
 
 def test_local_folder_blocked_runs_share_path(site):
+    site.local.parent.mkdir(exist_ok=True)
     site.local.write_bytes(b"")  # 同名檔案佔住 PoliceDocSys
     assert site.run("entry") == site.expect(site.share / ENTRY)
     assert site.local.is_file()
@@ -235,6 +249,7 @@ def test_swap_in_failure_restores_old(tmp_path):
 
 
 def test_folder_with_exe_name_is_not_treated_as_exe(site):
+    site.local.parent.mkdir(exist_ok=True)
     site.local.mkdir()
     (site.local / ENTRY).mkdir()
     (site.local / f"{FULL}.1.old").write_bytes(b"x")
@@ -317,6 +332,7 @@ def test_real_start_passes_arguments(site):
 
 
 def test_real_start_from_share_when_local_folder_blocked(site):
+    site.local.parent.mkdir(exist_ok=True)
     site.local.write_bytes(b"")
     found = _start_and_read_command_line(site, ENTRY)
     assert len(found) == 1, found
@@ -409,7 +425,12 @@ def test_shortcuts_named_with_folder_and_point_to_bat(unc_site):
         assert lnk["TargetPath"].lower() == _unc(site.bat).lower()
         assert lnk["Arguments"] == arg
         assert lnk["WindowStyle"] == 7
-        assert lnk["IconLocation"].lower() == (_unc(site.share / exe) + ",0").lower()
+        # 圖示指向各電腦自己的本機複本；Windows 另存 %USERPROFILE% 的可展開版本，
+        # 別台電腦才會換成自己的路徑（沒有它，圖示寫死成建捷徑那個人的路徑）。
+        local_exe = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PoliceDocSys" / exe
+        assert lnk["IconLocation"].lower() == (str(local_exe) + ",0").lower()
+        raw = (parent / f"{lnk_name}（{folder}）.lnk").read_bytes()
+        assert "%USERPROFILE%".encode("utf-16-le") in raw
         assert lnk["WorkingDirectory"] == ""
 
 
