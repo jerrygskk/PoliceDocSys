@@ -30,11 +30,14 @@ set "SRC=%~dp0"
 set "SRC=%SRC:~0,-1%"
 set "EXE=Police-Entry-Manager.exe"
 if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
-if not defined LOCALAPPDATA goto :RUN_SHARE
-rem Under Programs: Explorer shows no shortcut icon from an exe directly under LOCALAPPDATA.
-set "DST=%LOCALAPPDATA%\Programs\PoliceDocSys"
+if not defined ProgramData goto :RUN_SHARE
+rem One copy per PC: under LOCALAPPDATA every Windows account kept its own copy.
+set "DST=%ProgramData%\PoliceDocSys"
 if not exist "%SRC%\%EXE%" goto :RUN_FALLBACK
-if not exist "%DST%\" mkdir "%DST%" 2>nul
+rem ProgramData lets other accounts only read what one account created, so the
+rem creator opens the folder to every signed-in account (Authenticated Users,
+rem which includes domain accounts); otherwise nobody else could update the copy.
+if not exist "%DST%\" mkdir "%DST%" 2>nul && icacls "%DST%" /grant "*S-1-5-11:(OI)(CI)M" /q >nul 2>nul
 if not exist "%DST%\" goto :RUN_SHARE
 
 rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error.
@@ -102,7 +105,8 @@ exit /b 0
 
 :CHECK_EXE
 rem ISEXE=1 only when the local exe exists as a file. Read the attributes:
-rem if exist "P\" is also true for files under LOCALAPPDATA (seen on Windows 11).
+rem if exist "P\" is also true for files under some folders (seen under
+rem LOCALAPPDATA on Windows 11).
 set "ISEXE="
 set "ATTR="
 for %%F in ("%DST%\%EXE%") do set "ATTR=%%~aF"
@@ -240,9 +244,8 @@ try {
 
     # 捷徑執行本 BAT（最小化），由它把 exe 複製到本機後啟動；不設工作目錄，BAT 不依賴它。
     # 圖示取本機複本（位置須與 :LAUNCH 的 DST 一致）：指向網路上的 exe 時，伺服器本機建的捷徑
-    # 會被存成 \\%COMPUTERNAME%\…，或以 IP 連線時，檔案總管都顯示空白。WScript 會把本機路徑
-    # 另存成 %USERPROFILE%\… 的可展開版本，各電腦顯示時換成自己的路徑；第一次啟動前是空白。
-    $localDirectory = Join-Path $env:LOCALAPPDATA 'Programs\PoliceDocSys'
+    # 會被存成 \\%COMPUTERNAME%\…，或以 IP 連線時，檔案總管都顯示空白。各電腦第一次啟動前是空白。
+    $localDirectory = Join-Path $env:ProgramData 'PoliceDocSys'
     $shell = New-Object -ComObject WScript.Shell
     foreach ($item in $shortcuts) {
         $shortcut = $shell.CreateShortcut($item.Destination)

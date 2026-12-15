@@ -163,7 +163,7 @@ def _restart_args(monkeypatch):
                         lambda args, env: popen.append((args, env)))
     monkeypatch.setattr(tab_settings.QApplication, "quit", staticmethod(lambda: None))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", r"C:\Users\u\AppData\Local\Programs\PoliceDocSys\app.exe")
+    monkeypatch.setattr(sys, "executable", r"C:\ProgramData\PoliceDocSys\app.exe")
     tab_settings.TabSettings._restartApp(SimpleNamespace(tab_widget=None))
     assert len(popen) == 1
     return popen[0]

@@ -1,7 +1,7 @@
 """create_shared_shortcuts.bat 啟動模式（捷徑帶 full／entry）：本機副本的比對、
 更新、失敗回復與啟動參數。
 
-在暫存目錄模擬共用資料夾，子程序的 LOCALAPPDATA 指到暫存目錄。除了實際啟動
+在暫存目錄模擬共用資料夾，子程序的 ProgramData 指到暫存目錄。除了實際啟動
 那支以外都設 PSD_LAUNCH_DRYRUN_LOG，只記錄要啟動什麼。路徑刻意含中文與空白。
 """
 import ctypes
@@ -28,13 +28,13 @@ ENTRY = "Police-Entry-Manager.exe"
 # ── 環境 ───────────────────────────────────────────────────────
 
 class Site:
-    def __init__(self, root: Path, bat_text: bytes = None, appdata: Path = None):
+    def __init__(self, root: Path, bat_text: bytes = None, programdata: Path = None):
         self.root = root
         self.share = root / "網路 分享" / "公文 系統（測試）"
-        self.appdata = appdata or root / "本機 資料"
+        self.programdata = programdata or root / "本機 資料"
         self.share.mkdir(parents=True)
-        self.appdata.mkdir()
-        self.local = self.appdata / "Programs" / "PoliceDocSys"
+        self.programdata.mkdir()
+        self.local = self.programdata / "PoliceDocSys"
         self.bat = self.share / "create_shared_shortcuts.bat"
         self.bat.write_bytes(bat_text if bat_text is not None else REPO_BAT.read_bytes())
         self.log = root / "dryrun.log"
@@ -43,7 +43,7 @@ class Site:
         (self.share / "dbfile.db").write_bytes(b"")
 
     def env(self, dryrun=True, **extra):
-        env = {**os.environ, "LOCALAPPDATA": str(self.appdata), **extra}
+        env = {**os.environ, "PROGRAMDATA": str(self.programdata), **extra}
         env.pop("PSD_LAUNCH_DRYRUN_LOG", None)
         if dryrun:
             env["PSD_LAUNCH_DRYRUN_LOG"] = str(self.log)
@@ -81,12 +81,12 @@ def site(tmp_path):
     return Site(tmp_path)
 
 
-def test_local_copy_under_real_localappdata_is_used(tmp_path):
-    # 真的 AppData\Local 底下，if exist "檔案\" 也成立（Windows 11 實測），
-    # 暫存目錄在 D: 重現不了，所以本機資料夾放在真的 LOCALAPPDATA 底下的亂數資料夾。
+def test_local_copy_found_where_if_exist_misfires(tmp_path):
+    # 真的 AppData\Local 底下，if exist "檔案\" 也成立（Windows 11 實測），暫存目錄在 D:
+    # 重現不了：本機資料夾放在那裡，確認「本機 exe 存在」的判斷不是靠 if exist。
     real = Path(os.environ["LOCALAPPDATA"]) / f"psd-launch-test-{uuid.uuid4().hex}"
     try:
-        site = Site(tmp_path, appdata=real)
+        site = Site(tmp_path, programdata=real)
         assert site.run("entry") == site.expect(site.local / ENTRY)
         assert site.run("entry") == site.expect(site.local / ENTRY)
     finally:
@@ -133,6 +133,21 @@ def test_first_click_copies_and_starts_local(site):
     assert started == site.expect(site.local / ENTRY)
     assert not started.endswith('\\"')
     assert site.leftovers() == []
+
+
+def test_new_local_folder_open_to_every_account(site):
+    # 其他帳號要能換掉第一個人複製的 exe，資料夾必須開放修改並往下繼承。
+    site.run("entry")
+    script = (
+        f"(Get-Acl -LiteralPath '{site.local}').Access | Where-Object {{ "
+        "$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value "
+        "-eq 'S-1-5-11' } | ForEach-Object { "
+        "[string]$_.FileSystemRights + '|' + [string]$_.InheritanceFlags }")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                         capture_output=True, text=True, timeout=60).stdout
+    rights, inherit = out.strip().split("|")
+    assert "Modify" in rights
+    assert "ContainerInherit" in inherit and "ObjectInherit" in inherit
 
 
 def test_unchanged_does_not_copy_again(site):
@@ -268,16 +283,18 @@ def test_concurrent_launchers(site, has_local):
     # 較大的檔案拉長複製時間；dry run 不會執行它。
     with open(site.share / ENTRY, "wb") as f:
         f.truncate(120 * 1024 * 1024)
-    env = site.env()
-    procs = [subprocess.Popen(site.command("entry"), env=env, stdin=subprocess.DEVNULL,
+    # 各寫各的紀錄檔：兩個 cmd 同時 >> 同一個檔，搶輸的那行會靜默遺失。
+    logs = [site.root / f"dryrun{i}.log" for i in range(2)]
+    procs = [subprocess.Popen(site.command("entry"),
+                              env={**site.env(), "PSD_LAUNCH_DRYRUN_LOG": str(log)},
+                              stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-             for _ in range(2)]
+             for log in logs]
     for p in procs:
         assert p.wait(timeout=180) == 0
     assert _same(site.local / ENTRY, site.share / ENTRY)
     assert site.leftovers() == []
-    runs = site.started()[-2:]
-    assert len(runs) == 2
+    runs = [log.read_bytes().decode("utf-16-le").strip() for log in logs]
     for line in runs:
         exe = line.split('"')[1]
         assert Path(exe).is_file(), line
@@ -425,12 +442,8 @@ def test_shortcuts_named_with_folder_and_point_to_bat(unc_site):
         assert lnk["TargetPath"].lower() == _unc(site.bat).lower()
         assert lnk["Arguments"] == arg
         assert lnk["WindowStyle"] == 7
-        # 圖示指向各電腦自己的本機複本；Windows 另存 %USERPROFILE% 的可展開版本，
-        # 別台電腦才會換成自己的路徑（沒有它，圖示寫死成建捷徑那個人的路徑）。
-        local_exe = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PoliceDocSys" / exe
+        local_exe = Path(os.environ["ProgramData"]) / "PoliceDocSys" / exe
         assert lnk["IconLocation"].lower() == (str(local_exe) + ",0").lower()
-        raw = (parent / f"{lnk_name}（{folder}）.lnk").read_bytes()
-        assert "%USERPROFILE%".encode("utf-16-le") in raw
         assert lnk["WorkingDirectory"] == ""
 
 
