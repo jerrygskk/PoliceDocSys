@@ -1,0 +1,344 @@
+"""create_shared_shortcuts.bat 啟動模式（捷徑帶 full／entry）：本機副本的比對、
+更新、失敗回復與啟動參數。
+
+在暫存目錄模擬共用資料夾，子程序的 LOCALAPPDATA 指到暫存目錄。除了實際啟動
+那支以外都設 PSD_LAUNCH_DRYRUN_LOG，只記錄要啟動什麼。路徑刻意含中文與空白。
+"""
+import ctypes
+import filecmp
+import os
+import shutil
+import subprocess
+import sys
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 批次檔")
+
+REPO_BAT = Path(__file__).resolve().parent.parent / "packaging" / "create_shared_shortcuts.bat"
+SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+FULL = "Police-Document-Manager.exe"
+ENTRY = "Police-Entry-Manager.exe"
+
+
+# ── 環境 ───────────────────────────────────────────────────────
+
+class Site:
+    def __init__(self, root: Path, bat_text: bytes = None):
+        self.share = root / "網路 分享" / "公文 系統（測試）"
+        self.appdata = root / "本機 資料"
+        self.share.mkdir(parents=True)
+        self.appdata.mkdir()
+        self.local = self.appdata / "PoliceDocSys"
+        self.bat = self.share / "create_shared_shortcuts.bat"
+        self.bat.write_bytes(bat_text if bat_text is not None else REPO_BAT.read_bytes())
+        self.log = root / "dryrun.log"
+        for name in (FULL, ENTRY):
+            shutil.copyfile(SYSTEM32 / "PING.EXE", self.share / name)
+        (self.share / "dbfile.db").write_bytes(b"")
+
+    def env(self, dryrun=True, **extra):
+        env = {**os.environ, "LOCALAPPDATA": str(self.appdata), **extra}
+        env.pop("PSD_LAUNCH_DRYRUN_LOG", None)
+        if dryrun:
+            env["PSD_LAUNCH_DRYRUN_LOG"] = str(self.log)
+        return env
+
+    def command(self, arg):
+        # /u：echo 寫進檔案時用 UTF-16，中文路徑不受主控台字碼頁影響。
+        return f'cmd /d /u /c ""{self.bat}" {arg}"'
+
+    def run(self, arg="entry", dryrun=True, **extra):
+        result = subprocess.run(self.command(arg), env=self.env(dryrun, **extra),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        assert result.returncode == 0, result
+        return self.last_started()
+
+    def started(self):
+        if not self.log.exists():
+            return []
+        return self.log.read_bytes().decode("utf-16-le").splitlines()
+
+    def last_started(self):
+        lines = self.started()
+        return lines[-1] if lines else None
+
+    def expect(self, exe_path):
+        return f'"{exe_path}" --db-dir "{self.share}"'
+
+    def leftovers(self):
+        return sorted(p.name for p in self.local.iterdir()
+                      if p.suffix in (".new", ".old", ".claim"))
+
+
+@pytest.fixture
+def site(tmp_path):
+    return Site(tmp_path)
+
+
+def _touch(path: Path, delta_seconds: float):
+    st = path.stat()
+    os.utime(path, (st.st_atime, st.st_mtime + delta_seconds))
+
+
+def _same(a: Path, b: Path):
+    return filecmp.cmp(a, b, shallow=False) and \
+        abs(a.stat().st_mtime - b.stat().st_mtime) < 2
+
+
+# 以「不分享」方式開檔：其他程序讀不到、也改不了名，模擬被別人獨佔。
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_INVALID = wintypes.HANDLE(-1).value
+
+
+class _Exclusive:
+    def __init__(self, path):
+        self.path = str(path)
+
+    def __enter__(self):
+        self.handle = _k32.CreateFileW(self.path, 0x80000000, 0, None, 3, 0x80, None)
+        assert self.handle != _INVALID, ctypes.get_last_error()
+        return self
+
+    def __exit__(self, *exc):
+        _k32.CloseHandle(self.handle)
+
+
+# ── 1～3 一般比對與更新 ───────────────────────────────────────
+
+def test_first_click_copies_and_starts_local(site):
+    started = site.run("entry")
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+    assert started == site.expect(site.local / ENTRY)
+    assert not started.endswith('\\"')
+    assert site.leftovers() == []
+
+
+def test_unchanged_does_not_copy_again(site):
+    site.run("entry")
+    st = (site.local / ENTRY).stat()
+    started = site.run("entry")
+    after = (site.local / ENTRY).stat()
+    # 換檔是改名換上，檔案編號會變；沒複製就維持同一個檔案。
+    assert (after.st_ino, after.st_mtime_ns) == (st.st_ino, st.st_mtime_ns)
+    assert started == site.expect(site.local / ENTRY)
+
+
+@pytest.mark.parametrize("change", ["size", "time_newer", "time_older"],
+                         ids=["size", "time_newer", "time_older"])
+def test_changed_share_copy_replaces_local(site, change):
+    site.run("entry")
+    if change == "size":
+        shutil.copyfile(SYSTEM32 / "where.exe", site.share / ENTRY)
+    elif change == "time_newer":
+        _touch(site.share / ENTRY, 120)
+    else:
+        _touch(site.share / ENTRY, -86400)  # 退版：網路上的比本機舊
+    started = site.run("entry")
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+    assert started == site.expect(site.local / ENTRY)
+    assert site.leftovers() == []
+
+
+# ── 4 本機那支執行中 ─────────────────────────────────────────
+
+def test_update_while_local_exe_running(site):
+    site.run("entry")
+    proc = subprocess.Popen([str(site.local / ENTRY), "-n", "60", "127.0.0.1"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        _touch(site.share / ENTRY, 120)
+        started = site.run("entry")
+        assert _same(site.local / ENTRY, site.share / ENTRY)
+        assert started == site.expect(site.local / ENTRY)
+        assert [n for n in site.leftovers() if n.endswith(".old")], site.leftovers()
+        assert not [n for n in site.leftovers() if not n.endswith(".old")]
+    finally:
+        proc.kill()
+        proc.wait()
+    site.run("entry")
+    assert site.leftovers() == []
+
+
+# ── 5、6 讀不到網路上的 exe／本機資料夾建不起來 ──────────────
+
+def test_share_exe_missing_uses_local_when_present(site):
+    site.run("entry")
+    (site.share / ENTRY).unlink()
+    assert site.run("entry") == site.expect(site.local / ENTRY)
+
+
+def test_share_exe_missing_and_no_local_runs_share_path(site):
+    (site.share / ENTRY).unlink()
+    assert site.run("entry") == site.expect(site.share / ENTRY)
+
+
+def test_local_folder_blocked_runs_share_path(site):
+    site.local.write_bytes(b"")  # 同名檔案佔住 PoliceDocSys
+    assert site.run("entry") == site.expect(site.share / ENTRY)
+    assert site.local.is_file()
+
+
+# ── 7 失敗分支與回復 ─────────────────────────────────────────
+
+def test_copy_failure_keeps_local(site):
+    site.run("entry")
+    _touch(site.share / ENTRY, 120)
+    before = (site.local / ENTRY).stat().st_mtime_ns
+    with _Exclusive(site.share / ENTRY):
+        started = site.run("entry")
+    assert (site.local / ENTRY).stat().st_mtime_ns == before
+    assert started == site.expect(site.local / ENTRY)
+    assert site.leftovers() == []
+
+
+def test_old_rename_failure_keeps_local(site):
+    site.run("entry")
+    _touch(site.share / ENTRY, 120)
+    before = (site.local / ENTRY).stat().st_mtime_ns
+    with _Exclusive(site.local / ENTRY):
+        started = site.run("entry")
+    assert (site.local / ENTRY).stat().st_mtime_ns == before
+    assert started == site.expect(site.local / ENTRY)
+    assert site.leftovers() == []
+
+
+def test_swap_in_failure_restores_old(tmp_path):
+    """換上失敗的時機難以從外部卡準：測試用複本在開頭加一行直接跳到換上那段，
+    其餘全是正式 BAT 的原文；狀態布置成「舊檔已改名 .old、.new 被獨佔」。"""
+    text = REPO_BAT.read_bytes().replace(
+        b"setlocal\r\n", b'setlocal\r\nif "%~1"=="swaptest" goto :SWAP_IN\r\n', 1)
+    site = Site(tmp_path, bat_text=text)
+    site.run("entry")
+    original = (site.local / ENTRY).read_bytes()
+    t = "4242"
+    (site.local / ENTRY).rename(site.local / f"{ENTRY}.{t}.old")
+    new = site.local / f"{ENTRY}.{t}.new"
+    shutil.copyfile(SYSTEM32 / "where.exe", new)
+    (site.local / f"{ENTRY}.{t}.claim").mkdir()
+    with _Exclusive(new):
+        started = site.run("swaptest", T=t, EXE=ENTRY, DST=str(site.local),
+                           SRC=str(site.share))
+    assert (site.local / ENTRY).read_bytes() == original
+    assert started == site.expect(site.local / ENTRY)
+    assert site.leftovers() == [f"{ENTRY}.{t}.new"]  # 獨佔中刪不掉
+    new.unlink()  # 解除獨佔後刪得掉
+
+
+def test_folder_with_exe_name_is_not_treated_as_exe(site):
+    site.local.mkdir()
+    (site.local / ENTRY).mkdir()
+    (site.local / f"{FULL}.1.old").write_bytes(b"x")
+    assert site.run("entry") == site.expect(site.share / ENTRY)
+    assert (site.local / ENTRY).is_dir()
+    assert (site.local / f"{FULL}.1.old").exists()
+    assert not [n for n in site.leftovers() if n.endswith((".new", ".claim"))]
+
+
+# ── 8 兩個 BAT 同時跑 ────────────────────────────────────────
+
+@pytest.mark.parametrize("has_local", [False, True], ids=["first", "update"])
+def test_concurrent_launchers(site, has_local):
+    if has_local:
+        site.run("entry")
+    # 較大的檔案拉長複製時間；dry run 不會執行它。
+    with open(site.share / ENTRY, "wb") as f:
+        f.truncate(120 * 1024 * 1024)
+    env = site.env()
+    procs = [subprocess.Popen(site.command("entry"), env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+             for _ in range(2)]
+    for p in procs:
+        assert p.wait(timeout=180) == 0
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+    assert site.leftovers() == []
+    runs = site.started()[-2:]
+    assert len(runs) == 2
+    for line in runs:
+        exe = line.split('"')[1]
+        assert Path(exe).is_file(), line
+
+
+# ── 9 不開測試開關：start 真的啟動且參數完整 ─────────────────
+
+def _command_lines_of(image_name):
+    out = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command",
+         f"Get-CimInstance Win32_Process -Filter \"Name='{image_name}'\" | "
+         "ForEach-Object { '{0}|{1}' -f $_.ProcessId, $_.CommandLine }"],
+        capture_output=True, timeout=60)
+    text = out.stdout.decode("utf-8", errors="replace") if b"\x00" not in out.stdout \
+        else out.stdout.decode("utf-16-le")
+    return [line.split("|", 1) for line in text.splitlines() if "|" in line]
+
+
+def _start_and_read_command_line(site, fake_name):
+    """假 exe 用 cmd.exe 複本：它不認得 --db-dir，會停在互動模式，可讀到收到的命令列。"""
+    shutil.copyfile(SYSTEM32 / "cmd.exe", site.share / ENTRY)
+    # 不可攔輸出：被 start 的程式會繼承管線，測試就一直等它關閉。
+    result = subprocess.run(site.command("entry"), env=site.env(dryrun=False),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=60)
+    assert result.returncode == 0, result
+    found = []
+    try:
+        for _ in range(50):
+            found = _command_lines_of(ENTRY)
+            if found:
+                break
+            time.sleep(0.2)
+    finally:
+        for pid, _cmd in found:
+            subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+    return found
+
+
+def test_real_start_passes_arguments(site):
+    found = _start_and_read_command_line(site, ENTRY)
+    assert len(found) == 1, found
+    cmdline = found[0][1]
+    assert str(site.local / ENTRY) in cmdline
+    assert cmdline.endswith(f'--db-dir "{site.share}"'), cmdline
+
+
+def test_real_start_from_share_when_local_folder_blocked(site):
+    site.local.write_bytes(b"")
+    found = _start_and_read_command_line(site, ENTRY)
+    assert len(found) == 1, found
+    cmdline = found[0][1]
+    assert str(site.share / ENTRY) in cmdline
+    assert cmdline.endswith(f'--db-dir "{site.share}"'), cmdline
+
+
+# ── 10、11 參數分流 ──────────────────────────────────────────
+
+def test_no_argument_goes_to_shortcut_mode(site):
+    """非網路路徑：進到 PowerShell 段落後報錯，不建任何捷徑、不碰本機副本。"""
+    result = subprocess.run(site.command(""), env=site.env(),
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    assert result.returncode == 1, result
+    assert result.stderr.strip(), result
+    assert not list(site.share.parent.glob("*.lnk"))
+    assert not site.local.exists()
+    assert site.started() == []
+
+
+def test_entry_argument_only_touches_entry(site):
+    site.run("entry")
+    assert (site.local / ENTRY).is_file()
+    assert not (site.local / FULL).exists()
+
+
+def test_full_argument_only_touches_full(site):
+    started = site.run("full")
+    assert started == site.expect(site.local / FULL)
+    assert not (site.local / ENTRY).exists()
+

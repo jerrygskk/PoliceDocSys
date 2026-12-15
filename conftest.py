@@ -70,7 +70,8 @@ MARKER_MODULES = {
         "test_standalone_shell.py", "test_startup_failure.py",
     },
     "packaging": {
-        "test_bundle_deps.py", "test_print_baseline.py", "test_pyi_prune.py",
+        "test_bundle_deps.py", "test_launch_bat.py", "test_print_baseline.py",
+        "test_pyi_prune.py",
         "test_standalone_packaging.py",
     },
 }

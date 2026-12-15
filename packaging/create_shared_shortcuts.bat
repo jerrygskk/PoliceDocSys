@@ -5,7 +5,12 @@ rem a BOM breaks the first line with no usable error message.
 rem IMPORTANT: the cmd section above "# POWERSHELL-BEGIN" must stay ASCII-only.
 rem cmd reads it with the OEM code page (CP950 here), and UTF-8 Chinese bytes
 rem can decode into "&" or "|", which cmd then treats as a command separator.
+rem Two modes: no argument = create the two shortcuts (admin, once);
+rem "full" / "entry" = what the shortcuts run: copy the exe to this PC when
+rem the share copy changed, then start the local copy with --db-dir.
 setlocal
+if /i "%~1"=="full" goto :LAUNCH
+if /i "%~1"=="entry" goto :LAUNCH
 
 set "PSD_SOURCE_DIR=%~dp0"
 set "PSD_BAT_FILE=%~f0"
@@ -16,6 +21,89 @@ set "PSD_EXIT=%ERRORLEVEL%"
 echo.
 pause
 exit /b %PSD_EXIT%
+
+:LAUNCH
+rem Built-in cmd commands only, no messages: this runs minimized on every click.
+rem Never rely on the current directory: started from UNC, cmd switches to C:\Windows.
+rem SRC must not end with "\": the exe would read \" as an escaped quote.
+set "SRC=%~dp0"
+set "SRC=%SRC:~0,-1%"
+set "EXE=Police-Entry-Manager.exe"
+if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
+if not defined LOCALAPPDATA goto :RUN_SHARE
+set "DST=%LOCALAPPDATA%\PoliceDocSys"
+if not exist "%SRC%\%EXE%" goto :RUN_FALLBACK
+if not exist "%DST%\" mkdir "%DST%" 2>nul
+if not exist "%DST%\" goto :RUN_SHARE
+
+rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error.
+robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 /NJH /NJS /NFL /NDL /NP >nul 2>nul
+set "RC=%ERRORLEVEL%"
+if %RC% GEQ 8 goto :RUN_FALLBACK
+rem "exists" must mean a file: if exist is also true for a folder of that name.
+set "ISEXE="
+if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+if "%RC%"=="0" if defined ISEXE goto :RUN_LOCAL
+
+rem Claim a private number with mkdir (only one process can create a folder):
+rem %RANDOM% is identical for every cmd started in the same second.
+set /a N=0
+:CLAIM
+set /a N+=1
+if %N% GTR 20 goto :RUN_FALLBACK
+set "T=%RANDOM%%N%"
+if exist "%DST%\%EXE%.%T%.new" goto :CLAIM
+if exist "%DST%\%EXE%.%T%.old" goto :CLAIM
+mkdir "%DST%\%EXE%.%T%.claim" 2>nul || goto :CLAIM
+
+rem A running exe cannot be overwritten but can be renamed: copy to .new,
+rem rename the current one to .old, then rename .new into place.
+copy /y "%SRC%\%EXE%" "%DST%\%EXE%.%T%.new" >nul 2>nul || goto :SWAP_FAILED
+if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_FAILED
+set "ISEXE="
+if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+if not defined ISEXE goto :SWAP_IN
+ren "%DST%\%EXE%" "%EXE%.%T%.old" 2>nul
+if not exist "%DST%\%EXE%.%T%.old" goto :SWAP_FAILED
+:SWAP_IN
+ren "%DST%\%EXE%.%T%.new" "%EXE%" 2>nul
+if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_DONE
+rem Swap-in failed. If another launcher already put a file in place keep it,
+rem otherwise put our .old back.
+set "ISEXE="
+if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+if not defined ISEXE if exist "%DST%\%EXE%.%T%.old" ren "%DST%\%EXE%.%T%.old" "%EXE%" 2>nul
+:SWAP_FAILED
+del /f /q "%DST%\%EXE%.%T%.new" 2>nul
+rmdir "%DST%\%EXE%.%T%.claim" 2>nul
+goto :RUN_FALLBACK
+:SWAP_DONE
+rmdir "%DST%\%EXE%.%T%.claim" 2>nul
+goto :RUN_LOCAL
+
+:RUN_FALLBACK
+set "ISEXE="
+if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+if not defined ISEXE goto :RUN_SHARE
+:RUN_LOCAL
+set "ISEXE="
+if exist "%DST%\%EXE%" if not exist "%DST%\%EXE%\" set "ISEXE=1"
+if not defined ISEXE goto :RUN_SHARE
+rem Old copies still running cannot be deleted; they go on a later click.
+del /q "%DST%\*.old" 2>nul
+set "RUN=%DST%\%EXE%"
+goto :START
+:RUN_SHARE
+set "RUN=%SRC%\%EXE%"
+:START
+rem Test switch: record what would be started instead of starting it.
+rem No start /D: it fails outright when that folder does not exist.
+if not defined PSD_LAUNCH_DRYRUN_LOG goto :START_REAL
+>>"%PSD_LAUNCH_DRYRUN_LOG%" echo "%RUN%" --db-dir "%SRC%"
+exit /b 0
+:START_REAL
+start "" "%RUN%" --db-dir "%SRC%"
+exit /b 0
 
 # POWERSHELL-BEGIN
 $ErrorActionPreference = 'Stop'
