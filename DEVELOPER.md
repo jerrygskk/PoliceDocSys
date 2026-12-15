@@ -188,9 +188,9 @@ graph LR
 ### 路徑解析（getResourcePath，打包相容）
 
 - `db_utils.getResourcePath(rel)`：開發從當前目錄找，打包後從 `sys._MEIPASS`
-- `dbfile.db` 特殊：永遠從 exe 所在目錄讀（真實資料，不打包進 exe）
+- `dbfile.db` 特殊：在 `db_utils.resolveDbDir()` 的資料夾（真實資料，不打包進 exe）。規則依序：命令列 `--db-dir <資料夾>` → 打包版 exe 所在目錄 → 原始碼執行時的當前工作目錄。第一次呼叫就固定成絕對路徑，之後切換工作目錄也不變。共用捷徑啟動時 exe 在本機、`--db-dir` 指向網路上的資料夾（見 §7「本機啟動與自動更新」）
 - `.ui` 用 `getResourcePath("layouts/Layout1.ui")`、圖片用 `getResourcePath("res/buttons/banner.png")`；`arrow.svg` 走 qrc 虛擬路徑 `:/arrow.svg`，**不經** getResourcePath
-- ⚠️ `getResourcePath` 用「當前工作目錄」找 dbfile.db、**不是** `__file__`，故**程式務必從專案根目錄啟動**（`python main.py`），打包後則 exe 所在目錄
+- ⚠️ 原始碼執行沒帶 `--db-dir` 時用「當前工作目錄」找 dbfile.db、**不是** `__file__`，故**程式務必從專案根目錄啟動**（`python main.py`）；error.log 同樣寫在當前工作目錄
 - ⚠️ 改了 qrc 內任何 SVG，要重編：`pyside6-rcc res/resources.qrc -o res/resources_rc.py`
 
 ### 單元測試（tests/）
@@ -699,7 +699,7 @@ python tools/check_bundle_deps.py
 
 ### 注意事項
 
-- `dbfile.db` 不打包，與 exe 同資料夾（真實資料）
+- `dbfile.db` 不打包，與 exe 同資料夾（真實資料）；例外是從共用捷徑啟動：exe 在本機 `%LOCALAPPDATA%\PoliceDocSys`、資料庫在網路上，以 `--db-dir` 指定（見下方「本機啟動與自動更新」）
 - 共用 icon（`arrow`／`icon_pdf`／`icon_archive`／`icon_paper`／`icon_help`／勾選框的 `chk_check`／`chk_check_disabled`／`chk_dash`，後三者由 `lib/theme.py` 與 `settle_dialog` 的 QSS `image:` 引用，漏登記 qrc 時 Qt 不報錯、只是不畫勾）及 `res/buttons/*.svg`（`:/btn/`）、`res/tabs/*.svg`（`:/tab/`）已透過 `resources_rc.py` 內嵌、不需 `--add-data`；改了要重編 qrc（`pyside6-rcc res/resources.qrc -o res/resources_rc.py`）。`res/buttons/*.svg`／`res/tabs/*.svg` 由 `tools/gen_buttons.py` 產出
 - **build 前先砍 `build/`／`dist/`**（`--clean` 只清 PyInstaller 快取，不清舊產物）。⚠️ **build 一律用 PowerShell tool 執行**
 - ⚠️ **跨年度重啟**：onefile 版重啟新程序前必設 `PYINSTALLER_RESET_ENVIRONMENT=1`（否則 `Failed to load Python DLL`／`unicodedata` 缺，`_restartApp()` 已處理，見 PITFALLS PKG 組）
@@ -725,9 +725,9 @@ python tools/check_bundle_deps.py
   Compress-Archive -Path "暫存\dbfile.db","暫存\Police-Document-Manager.exe","暫存\Police-Entry-Manager.exe","暫存\create_shared_shortcuts.bat" `
     -DestinationPath 暫存\PACKED.zip -Force
   ```
-  管理者把解壓後四檔一起放進 SMB 分享，再雙擊 BAT 一次；BAT 以自身位置解析 UNC，建立「公文收發管理系統」與「公文快速登錄系統」兩支捷徑。伺服器、分享與資料夾名稱皆不寫死，但名稱不可含 `%`。BAT 先驗證四檔與網路路徑；若同名 `.lnk` 已是資料夾或其他非檔案項目，須先移除衝突項目，之後直接覆寫兩支捷徑。若中途因分享斷線而失敗，可能只更新其中一支；恢復連線後重跑 BAT 即可收斂。兩支程式共用同一份 `dbfile.db`。
+  管理者把解壓後四檔一起放進 SMB 分享，再雙擊 BAT 一次；BAT 以自身位置解析 UNC，建立「公文收發管理系統（資料夾名稱）」與「公文快速登錄系統（資料夾名稱）」兩支捷徑（全形括號，資料夾名稱取 BAT 所在資料夾最後一層，放在分享根目錄時就是分享名稱）。名稱帶資料夾是為了舊年度資料夾與本年度放同一層時，各自的捷徑不會互相覆蓋。捷徑目標是 BAT 本身、參數 `full`／`entry`、最小化執行，由 BAT 的啟動模式把 exe 複製到本機再開（見下方「本機啟動與自動更新」）。上一層若有舊版 BAT 建的固定名稱捷徑（`公文收發管理系統.lnk`／`公文快速登錄系統.lnk`）且目標是本資料夾的對應 exe，會一併刪掉；指向別處或讀不出目標的不動，刪除失敗只在結果訊息提示手動移除。伺服器、分享與資料夾名稱皆不寫死，但名稱不可含 `%`；資料夾改名後舊捷徑會打不開，要重跑 BAT。BAT 先驗證四檔與網路路徑；若同名 `.lnk` 已是資料夾或其他非檔案項目，須先移除衝突項目，之後直接覆寫兩支捷徑。若中途因分享斷線而失敗，可能只更新其中一支；恢復連線後重跑 BAT 即可收斂。兩支程式共用同一份 `dbfile.db`。
 
-  **BAT 支援的三種擺法**（`packaging/create_shared_shortcuts.bat`，出貨物、非開發工具）：
+  **BAT 支援的三種擺法**（`packaging/create_shared_shortcuts.bat`，出貨物、非開發工具；以下是不帶參數的建捷徑模式，帶 `full`／`entry` 的啟動模式只認 BAT 自身所在位置）：
 
   | 擺法 | 解析方式 | 捷徑建在 |
   |------|----------|----------|
@@ -752,6 +752,20 @@ python tools/check_bundle_deps.py
   ```
   （asset 多於一個直接列在 create 後；或先 create 再 `gh release upload v{版號} <檔> --clobber`）。收尾刪暫存資料夾
 - **gh 環境**：已裝（本機 `C:\Program Files\GitHub CLI\gh.exe`，新 shell PATH 沒帶到用全路徑），帳號 `jerrygskk` 已登入（token 存 keyring）。`gh auth login` 互動式、非互動 shell driver 不了——日後登出需重登由維護者本機自己跑
+
+### 本機啟動與自動更新（BAT 啟動模式）
+
+onefile exe 約 30MB，放在 SMB 上每次開啟都要經網路整份讀完。共用捷徑因此改為執行 `create_shared_shortcuts.bat full`（或 `entry`）：網路上的 exe 有變動才複製到 `%LOCALAPPDATA%\PoliceDocSys`（不帶版號），平常都從本機開，`--db-dir` 指回網路上的資料夾。資料庫、鎖檔、備份、error.log 都仍在網路上（全部以 `db_path` 為準）。
+
+- **判斷要不要更新**：`robocopy 網路 本機 exe名 /L` 只比對大小與修改時間，結束碼 0＝相同、1～7＝不同（含本機沒有）、8 以上＝錯誤。進版、重新 build、退版都會讓 exe 改變，不需要另外的版本檔。兩支各自比對：點完整版只更新完整版
+- **執行中也能更新**：執行中的 exe 不能覆蓋但能改名。流程是複製成 `exe.號碼.new` → 舊檔改名 `exe.號碼.old` → `.new` 改正名；任一步失敗就回復，改開本機舊版，本機沒有就開網路上那支。`.old` 在下次開本機程式前整批刪（執行中的刪不掉，再下次）
+- **號碼用 `mkdir 名稱.claim` 搶**：cmd 的 `%RANDOM%` 以秒為種子，同一秒開的 cmd 完全相同（實測）。同名資料夾只有一個建得起來，搶不到就換下一個。BAT 被中途強制結束才會留下 `.new`／`.claim`，不清
+- **「本機 exe 存在」一律判斷為檔案**：`if exist "P"` 遇到同名資料夾也成立，寫成 `if exist "P" if not exist "P\" set ISEXE=1`；不可寫成帶 `else` 的巢狀 `if`（`else` 只配內層）
+- **啟動段落限制**：`# POWERSHELL-BEGIN` 以上只能有 ASCII（cmd 以 CP950 讀檔），所以不放中文、不顯示訊息；不依賴工作目錄（從 UNC 啟動時 cmd 會切到 `C:\Windows`）；`start` 不帶 `/D`（目錄不存在時直接失敗）；`--db-dir` 的值去掉結尾 `\`（見 PITFALLS PKG-7）
+- **程式端**：打包版啟動時先把工作目錄切到資料庫所在資料夾（§10「啟動時的資料庫位置」）；找不到資料庫就提示並結束，不會建空庫；重啟時帶 `--db-dir` 與已固定的絕對路徑
+- **測試開關**：環境變數 `PSD_LAUNCH_DRYRUN_LOG` 有值時不真的 `start`，改把「exe 完整路徑＋參數」附加寫進該檔。只蓋住啟動那一行，比對與檔案操作照常。測試在 `tests/test_launch_bat.py`（packaging 層），建捷徑模式的測試經 `\\localhost\X$` 管理共用以真的 UNC 路徑執行，存取不到就 skip
+- **第一次升級到這個做法**：網路上的兩支 exe 與 BAT 都要換，再雙擊**新的** BAT 重建捷徑；只換 exe、用舊 BAT 重建，捷徑仍直接指向網路上的 exe，不會變快
+- 已知不處理：管理者正在換網路上的 exe 時有人點捷徑，可能複製到上傳中的檔案（README 請管理者在下班時間更換）；分享根目錄（`\\伺服器\分享`）的捷徑命名無法用管理共用模擬，靠上機實測
 
 ---
 
@@ -933,6 +947,15 @@ README 寫給**完全不懂程式、也不懂運作原理的新使用者**，純
 - ⚠️ 即時生效（送出當下讀設定），不需重啟。
 - **共用 `InputLockMixin`（`lib/base_tab.py`）**：上述橫幅／反灰／`_onShown`／`_onRoleRefresh`／切入分頁與身分變更掛鉤已收斂成 mixin。輸入頁 `class Tab*(BaseTab, InputLockMixin)`，於 `setup()` 內 `_makeReadonlyBanner()` 後呼叫 `_setupInputLock(tab_index, lock_kind=..., lock_widgets=..., refresh_tables=...)`。`lock_kind` 傳字串（收文 `task`／交辦發文 `dispatch`／敘獎登錄 `reward`／罰單 `ticket`）或 callable（陳報頁 `self._currentLockKind`，依模式動態決定）；`lock_widgets` 傳 list 或 `{kind: list}` dict（陳報頁）；`refresh_tables` 指定身分或鎖定狀態變更時須逐列重算的預覽表。純邏輯測試 `tests/test_input_lock.py`（讀取層 isInputLocked＋mixin 行為：鎖種類解析／list 與 dict 反灰／僅鎖當前模式／逐列刷新）。
 
+### 啟動時的資料庫位置、工作目錄與 error.log（main.py）
+
+- **資料庫位置**：`resolveDbDir()`（§4「路徑解析」），`main.py` 開頭就 import，import 期間第一次 `_setup_error_handler()` 就會算出並固定
+- **找不到資料庫就擋下**（`_blockIfDbMissing`）：在磁碟空間檢查、鎖檔、`quick_check`、建表、備份之前。SQLite 連線遇到不存在的檔案會靜默建空庫，例如有人直接雙擊本機那支 exe（沒有 `--db-dir`，指到本機資料夾），或開啟時網路不通。提示訊息涵蓋這兩種情況。正式流程沒有「靠開機建表產生資料庫」的情況，`dbfile.db` 一律由 release 空殼提供
+- **打包版切換工作目錄**（`_chdirToDbDir`）：`runApplication` 第一行把工作目錄切到資料庫所在資料夾，切換失敗略過。理由：歸檔根目錄、異地備份可以填相對路徑，原本捷徑的工作目錄就是網路上的資料夾；exe 改從本機執行後若不切換，相對路徑會改指到本機。原始碼執行不切換
+- **error.log 放資料庫旁**：網路與單機擺法下就是 exe 旁，與原本相同；只有本機啟動時才有差別（log 留在網路上，維護人員拿得到）。`logging.basicConfig` 開檔失敗（網路斷、沒有寫入權限）就不掛檔案紀錄、繼續啟動：這段在 import 期間執行，拋錯程式會無聲消失，走不到上面的提示
+- **重啟**（`tab_settings._restartApp`）：打包版帶 `--db-dir` 與已固定的絕對路徑，不原樣傳回 `sys.argv`（相對路徑在切換工作目錄後會解讀到別處）
+- 測試：`tests/test_db_dir.py`（位置規則）、`tests/test_local_launch_startup.py`（擋下、error.log、切換工作目錄、重啟參數）
+
 ### 閒置處理與多人使用（main.py）
 
 兩個獨立計時器（全域事件過濾器 `_IdleFilter` 監聽滑鼠/鍵盤/滾輪重設）。**兩值自 v1.1.6 起可由「系統設定」子頁調整**（存 `App_Settings`：`idle_logout_min`／`idle_close_min`，分為單位、**0＝停用該機制**；啟動時 `getIdleTimeoutsMs` 讀一次，之後由設定頁存檔 emit `IdleTimeoutPanel.timeouts_changed` → `TabSettings._onIdleTimeoutsChanged` → `DocumentManager.applyIdleTimeouts()` 重讀並**重新起算**兩個計時器，**存檔即時生效、不必重啟**（v1.2.12；先前只寫 DB，執行中的那支仍拿開機時的舊值，現場改完存檔仍照舊值把人登出）。自動關閉一律重新起算而非換算剩餘，只會比原本早關或等長，不牴觸「趕在鎖螢幕前關閉」那條；讀不到／壞值退預設，見 `db_utils.parseIdleMinutes`）：
@@ -1030,7 +1053,7 @@ APP 層互斥只是勸導（見上節），使用者可以硬上兩台同開，�
 - **容錯**：全程 try/except，失敗只記 `error.log`、絕不拋例外、絕不阻擋開程式
 - **異地副本（第二備份位置，v1.1.7）**：`run_auto_backup(db_path, extra_dirs=...)` 除主備份（db 旁 `backups/`）外，對每個 `extra_dirs`（第二位置）跑同一套 GFS，各處獨立 `try`（斷線／權限不足不影響其他處與開程式）。核心抽成 `_run_gfs(db_path, bdir, today)`。第二位置存 `App_Settings` 的 `backup_second_dir`（`db_utils.getBackupSecondDir`，空＝停用、Reset 不清），由 `main.py` 讀後傳入。設定於「系統設定 → 自動備份」面板（`BackupPanel`，僅 admin），面板以 `latest_backup_date(bdir)` 顯示異地副本最近時間、逾 7 天紅字。第二位置可為另顆網路碟（自動轉 UNC）／本機碟（DB 在網路碟時的反向異地，不加橘框）／外接碟——一套 file copy 通吃，不做 FTP／雲端
 - **異地連線檢查（`is_reachable`）**：第二位置為 UNC 路徑時，先以 `socket.create_connection((主機, 445), timeout=秒數)` 試連 SMB，連不上整處略過（拋 `BackupHostUnreachable` 走既有 error.log＋面板紅字）；本機碟／外接碟不檢查。⚠️ 理由：主機不在線時 Windows 要等 20～40 秒才放棄，一輪 GFS 會碰同一位置好幾次、每次重等，開程式被拖到數分鐘。秒數存 `backup_connect_timeout_sec`（`getBackupConnectTimeout`，預設 3、範圍 1～30），讀不到（含 DB 損毀）回預設。已知限制：主機填名稱而非 IP 時，名稱解析不受此秒數約束
-- **啟動損毀早期偵測（`quick_check`，v1.1.7）**：`db_backup.quick_check(db_path)` 跑 `PRAGMA quick_check`，`main.py` **在備份之前**呼叫，**通過才 `run_auto_backup`**；偵測到損毀就**跳過當日備份**（避免壞檔輪替進 GFS、擠掉還好的舊備份）並進**開機救援對話框**（見下）。⚠️ 判定順序：`OperationalError`（鎖定／忙線，`DatabaseError` 子類）先攔並當「無法判定」放行（回 True），`DatabaseError`（malformed）才判損毀（回 False）；檔案不存在回 True（交建表流程）
+- **啟動損毀早期偵測（`quick_check`，v1.1.7）**：`db_backup.quick_check(db_path)` 跑 `PRAGMA quick_check`，`main.py` **在備份之前**呼叫，**通過才 `run_auto_backup`**；偵測到損毀就**跳過當日備份**（避免壞檔輪替進 GFS、擠掉還好的舊備份）並進**開機救援對話框**（見下）。⚠️ 判定順序：`OperationalError`（鎖定／忙線，`DatabaseError` 子類）先攔並當「無法判定」放行（回 True），`DatabaseError`（malformed）才判損毀（回 False）；檔案不存在回 True（交建表流程；正式啟動流程走不到，`main.py` 在這之前已因找不到資料庫而結束）
   - ⚠️ **不再「警示後硬繼續」**：DB 壞到讀不動時，載入畫面 `LoadWorker` 讀 DB 會二次崩潰，且「備份還原」子頁在程式內、進不去。故 quick_check 失敗一律不載入。
 - **每週深度檢查（`deep_check_if_due`，2026-07）**：quick_check 是淺層，深層 `PRAGMA integrity_check` 較慢、不宜每次開機跑。故搭「每週備份到期」訊號（既有 `parse_weekly_dates`＋`is_weekly_due`，以主 `backups/` 為準；資料夾不存在／讀不到＝視為到期保守跑）——本 ISO 週第一次開啟才跑深層檢查，**零新設定 key**：到期狀態由同次啟動稍後 `run_auto_backup` 建出週檔自然推進。錯誤分類完全比照 quick_check（鎖定／忙線＝無法判定放行、malformed＝損毀）。`main.py` 與 quick_check 短路串接（`quick_check(db) or deep_check_if_due(db)` 之否定），任一失敗共用同一條開機救援路徑。代價：每週第一次開啟載入多數秒（數 MB 庫）。測試在 `tests/test_db_backup.py`（`TestDeepCheckIfDue`）
 - **開機救援對話框（`ui_utils/rescue_dialog.py`，v1.1.7）**：`runStartupRescue(db_path)` 於載入前（主視窗未建）處理 DB 損毀還原——把還原路徑前移到開機期，讓「DB 開不了」的極端災難也救得回（子頁只能救 DB 還開得了的邏輯性災難）。
