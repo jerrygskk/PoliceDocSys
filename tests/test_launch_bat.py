@@ -1,5 +1,5 @@
 """create_shared_shortcuts.bat 啟動模式（捷徑帶 full／entry）：本機副本的比對、
-更新、失敗回復與啟動參數。
+更新、失敗時的退路與啟動參數。
 
 在暫存目錄模擬共用資料夾，子程序的 ProgramData 指到暫存目錄。除了實際啟動
 那支以外都設 PSD_LAUNCH_DRYRUN_LOG，只記錄要啟動什麼。路徑刻意含中文與空白。
@@ -73,7 +73,7 @@ class Site:
 
     def leftovers(self):
         return sorted(p.name for p in self.local.iterdir()
-                      if p.suffix in (".new", ".old", ".claim"))
+                      if p.suffix in (".new", ".old", ".lock"))
 
 
 @pytest.fixture
@@ -217,7 +217,7 @@ def test_local_folder_blocked_runs_share_path(site):
     assert site.local.is_file()
 
 
-# ── 7 失敗分支與回復 ─────────────────────────────────────────
+# ── 7 失敗分支與下次恢復 ─────────────────────────────────────────
 
 def test_copy_failure_keeps_local(site):
     site.run("entry")
@@ -241,40 +241,47 @@ def test_old_rename_failure_keeps_local(site):
     assert site.leftovers() == []
 
 
-def test_swap_in_failure_restores_old(tmp_path):
-    """換上失敗的時機難以從外部卡準：測試用複本在開頭加一行直接跳到換上那段，
-    其餘全是正式 BAT 的原文；狀態布置成「舊檔已改名 .old、.new 被獨佔」。"""
-    text = REPO_BAT.read_bytes().replace(
-        b"setlocal\r\n", b'setlocal\r\nif "%~1"=="swaptest" goto :SWAP_IN\r\n', 1)
-    site = Site(tmp_path, bat_text=text)
+def test_no_local_after_failed_swap_runs_share_then_recovers(site):
+    # 換到一半失敗的結果：舊檔已改名、新檔沒換上。
     site.run("entry")
-    original = (site.local / ENTRY).read_bytes()
-    t = "4242"
-    (site.local / ENTRY).rename(site.local / f"{ENTRY}.{t}.old")
-    new = site.local / f"{ENTRY}.{t}.new"
-    shutil.copyfile(SYSTEM32 / "where.exe", new)
-    (site.local / f"{ENTRY}.{t}.claim").mkdir()
+    (site.local / ENTRY).rename(site.local / f"{ENTRY}.4242.old")
+    new = site.local / f"{ENTRY}.new"
+    shutil.copyfile(site.share / ENTRY, new)
     with _Exclusive(new):
-        started = site.run("swaptest", T=t, EXE=ENTRY, DST=str(site.local),
-                           SRC=str(site.share))
-    assert (site.local / ENTRY).read_bytes() == original
-    assert started == site.expect(site.local / ENTRY)
-    assert site.leftovers() == [f"{ENTRY}.{t}.new"]  # 獨佔中刪不掉
-    new.unlink()  # 解除獨佔後刪得掉
+        assert site.run("entry") == site.expect(site.share / ENTRY)
+    assert site.run("entry") == site.expect(site.local / ENTRY)
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+    assert site.leftovers() == []
 
 
-def test_folder_with_exe_name_is_not_treated_as_exe(site):
-    site.local.parent.mkdir(exist_ok=True)
-    site.local.mkdir()
-    (site.local / ENTRY).mkdir()
-    (site.local / f"{FULL}.1.old").write_bytes(b"x")
-    assert site.run("entry") == site.expect(site.share / ENTRY)
-    assert (site.local / ENTRY).is_dir()
-    assert (site.local / f"{FULL}.1.old").exists()
-    assert not [n for n in site.leftovers() if n.endswith((".new", ".claim"))]
+def test_leftovers_of_killed_launcher_do_not_block_update(site):
+    site.run("entry")
+    _touch(site.share / ENTRY, 120)
+    (site.local / f"{ENTRY}.new").write_bytes(b"partial")
+    (site.local / f"{ENTRY}.lock").write_bytes(b"")
+    assert site.run("entry") == site.expect(site.local / ENTRY)
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+    assert site.leftovers() == []
 
 
 # ── 8 兩個 BAT 同時跑 ────────────────────────────────────────
+
+def test_click_while_copying_ends_without_starting(site):
+    site.run("entry")
+    _touch(site.share / ENTRY, 120)
+    before = (site.local / ENTRY).stat().st_mtime_ns
+    lock = site.local / f"{ENTRY}.lock"
+    lock.write_bytes(b"")
+    count = len(site.started())
+    with _Exclusive(lock):
+        site.run("entry")
+        assert len(site.started()) == count
+        assert (site.local / ENTRY).stat().st_mtime_ns == before
+        # 另一支程式各有各的鎖，不受影響。
+        assert site.run("full") == site.expect(site.local / FULL)
+    assert site.run("entry") == site.expect(site.local / ENTRY)
+    assert _same(site.local / ENTRY, site.share / ENTRY)
+
 
 @pytest.mark.parametrize("has_local", [False, True], ids=["first", "update"])
 def test_concurrent_launchers(site, has_local):
@@ -294,7 +301,9 @@ def test_concurrent_launchers(site, has_local):
         assert p.wait(timeout=180) == 0
     assert _same(site.local / ENTRY, site.share / ENTRY)
     assert site.leftovers() == []
-    runs = [log.read_bytes().decode("utf-16-le").strip() for log in logs]
+    # 撞上對方正在複製的那個直接結束、沒有紀錄；至少要有一個開起程式。
+    runs = [log.read_bytes().decode("utf-16-le").strip() for log in logs if log.exists()]
+    assert runs
     for line in runs:
         exe = line.split('"')[1]
         assert Path(exe).is_file(), line

@@ -23,94 +23,54 @@ pause
 exit /b %PSD_EXIT%
 
 :LAUNCH
-rem Built-in cmd commands only, no messages: this runs minimized on every click.
-rem Never rely on the current directory: started from UNC, cmd switches to C:\Windows.
+rem Runs minimized on every click; never rely on the current directory (started
+rem from UNC, cmd switches to C:\Windows).
 rem SRC must not end with "\": the exe would read \" as an escaped quote.
 set "SRC=%~dp0"
 set "SRC=%SRC:~0,-1%"
 set "EXE=Police-Entry-Manager.exe"
 if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
-if not defined ProgramData goto :RUN_SHARE
-rem One copy per PC: under LOCALAPPDATA every Windows account kept its own copy.
 set "DST=%ProgramData%\PoliceDocSys"
-if not exist "%SRC%\%EXE%" goto :RUN_FALLBACK
+set "LOCK=%DST%\%EXE%.lock"
+
 rem ProgramData lets other accounts only read what one account created, so the
-rem creator opens the folder to every signed-in account (Authenticated Users,
-rem which includes domain accounts); otherwise nobody else could update the copy.
-if not exist "%DST%\" mkdir "%DST%" 2>nul && icacls "%DST%" /grant "*S-1-5-11:(OI)(CI)M" /q >nul 2>nul
-if not exist "%DST%\" goto :RUN_SHARE
+rem creator opens the folder to every signed-in account; otherwise nobody else
+rem could update the copy.
+mkdir "%DST%" 2>nul && icacls "%DST%" /grant "*S-1-5-11:(OI)(CI)M" /q >nul 2>nul
 
 rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error.
-robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 /NJH /NJS /NFL /NDL /NP >nul 2>nul
-set "RC=%ERRORLEVEL%"
-if %RC% GEQ 8 goto :RUN_FALLBACK
-call :CHECK_EXE
-if "%RC%"=="0" if defined ISEXE goto :RUN_LOCAL
+robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 >nul 2>nul
+if errorlevel 8 goto :RUN
+if not errorlevel 1 goto :RUN
 
-rem Claim a private number with mkdir (only one process can create a folder):
-rem %RANDOM% is identical for every cmd started in the same second.
-set /a N=0
-:CLAIM
-set /a N+=1
-if %N% GTR 20 goto :RUN_FALLBACK
-set "T=%RANDOM%%N%"
-if exist "%DST%\%EXE%.%T%.new" goto :CLAIM
-if exist "%DST%\%EXE%.%T%.old" goto :CLAIM
-mkdir "%DST%\%EXE%.%T%.claim" 2>nul || goto :CLAIM
+rem Holding LOCK open means "copying": a second click meanwhile just ends, the
+rem first one will start the program. Windows frees it even if this is killed.
+rem LOCK missing after a failed open means it cannot be created: start anyway.
+set "BUSY=1"
+2>nul (9>"%LOCK%" call :UPDATE)
+if defined BUSY if exist "%LOCK%" exit /b 0
+del "%LOCK%" 2>nul
 
-rem A running exe cannot be overwritten but can be renamed: copy to .new,
-rem rename the current one to .old, then rename .new into place.
-copy /y "%SRC%\%EXE%" "%DST%\%EXE%.%T%.new" >nul 2>nul || goto :SWAP_FAILED
-if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_FAILED
-call :CHECK_EXE
-if not defined ISEXE goto :SWAP_IN
-ren "%DST%\%EXE%" "%EXE%.%T%.old" 2>nul
-if not exist "%DST%\%EXE%.%T%.old" goto :SWAP_FAILED
-:SWAP_IN
-ren "%DST%\%EXE%.%T%.new" "%EXE%" 2>nul
-if not exist "%DST%\%EXE%.%T%.new" goto :SWAP_DONE
-rem Swap-in failed. If another launcher already put a file in place keep it,
-rem otherwise put our .old back.
-call :CHECK_EXE
-if not defined ISEXE if exist "%DST%\%EXE%.%T%.old" ren "%DST%\%EXE%.%T%.old" "%EXE%" 2>nul
-:SWAP_FAILED
-del /f /q "%DST%\%EXE%.%T%.new" 2>nul
-rmdir "%DST%\%EXE%.%T%.claim" 2>nul
-goto :RUN_FALLBACK
-:SWAP_DONE
-rmdir "%DST%\%EXE%.%T%.claim" 2>nul
-goto :RUN_LOCAL
-
-:RUN_FALLBACK
-call :CHECK_EXE
-if not defined ISEXE goto :RUN_SHARE
-:RUN_LOCAL
-call :CHECK_EXE
-if not defined ISEXE goto :RUN_SHARE
+:RUN
 rem Old copies still running cannot be deleted; they go on a later click.
 del /q "%DST%\*.old" 2>nul
 set "RUN=%DST%\%EXE%"
-goto :START
-:RUN_SHARE
-set "RUN=%SRC%\%EXE%"
-:START
+if not exist "%RUN%" set "RUN=%SRC%\%EXE%"
 rem Test switch: record what would be started instead of starting it.
 rem No start /D: it fails outright when that folder does not exist.
-if not defined PSD_LAUNCH_DRYRUN_LOG goto :START_REAL
->>"%PSD_LAUNCH_DRYRUN_LOG%" echo "%RUN%" --db-dir "%SRC%"
-exit /b 0
-:START_REAL
-start "" "%RUN%" --db-dir "%SRC%"
+if defined PSD_LAUNCH_DRYRUN_LOG >>"%PSD_LAUNCH_DRYRUN_LOG%" echo "%RUN%" --db-dir "%SRC%"
+if not defined PSD_LAUNCH_DRYRUN_LOG start "" "%RUN%" --db-dir "%SRC%"
 exit /b 0
 
-:CHECK_EXE
-rem ISEXE=1 only when the local exe exists as a file. Read the attributes:
-rem if exist "P\" is also true for files under some folders (seen under
-rem LOCALAPPDATA on Windows 11).
-set "ISEXE="
-set "ATTR="
-for %%F in ("%DST%\%EXE%") do set "ATTR=%%~aF"
-if defined ATTR if /i not "%ATTR:~0,1%"=="d" set "ISEXE=1"
+:UPDATE
+rem A running exe cannot be overwritten but can be renamed. No rollback: if a
+rem step fails, :RUN uses whatever is there and the next click tries again.
+set "BUSY="
+copy /y "%SRC%\%EXE%" "%DST%\%EXE%.new" >nul 2>nul || goto :UPDATE_END
+ren "%DST%\%EXE%" "%EXE%.%RANDOM%.old" 2>nul
+ren "%DST%\%EXE%.new" "%EXE%" 2>nul
+:UPDATE_END
+del "%DST%\%EXE%.new" 2>nul
 exit /b 0
 
 # POWERSHELL-BEGIN
