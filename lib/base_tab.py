@@ -131,17 +131,14 @@ class BaseTab:
         conn = None
         try:
             conn = self._getConn()
-            for r in range(table.rowCount()):
-                doc_item = table.item(r, docid_col)
-                if not doc_item:
-                    continue
+            for r, doc_id in self._rowDocIds(table, docid_col).items():
                 row = conn.execute("""
                     SELECT d.dept_name, p.staff_name
                     FROM Document_Task t
                     LEFT JOIN Ref_Departments d ON t.dept_id      = d.dept_id
                     LEFT JOIN Ref_Personnel   p ON t.processor_id = p.staff_id
                     WHERE t.doc_id = ?
-                """, (doc_item.text(),)).fetchone()
+                """, (doc_id,)).fetchone()
                 if not row:
                     continue
                 dept_name, processor_name = row

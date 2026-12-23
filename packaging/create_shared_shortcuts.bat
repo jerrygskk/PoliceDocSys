@@ -5,7 +5,12 @@ rem a BOM breaks the first line with no usable error message.
 rem IMPORTANT: the cmd section above "# POWERSHELL-BEGIN" must stay ASCII-only.
 rem cmd reads it with the OEM code page (CP950 here), and UTF-8 Chinese bytes
 rem can decode into "&" or "|", which cmd then treats as a command separator.
+rem Two modes: no argument = create the two shortcuts (admin, once);
+rem "full" / "entry" = what the shortcuts run: copy the exe to this PC when
+rem the share copy changed, then start the local copy with --db-dir.
 setlocal
+if /i "%~1"=="full" goto :LAUNCH
+if /i "%~1"=="entry" goto :LAUNCH
 
 set "PSD_SOURCE_DIR=%~dp0"
 set "PSD_BAT_FILE=%~f0"
@@ -16,6 +21,57 @@ set "PSD_EXIT=%ERRORLEVEL%"
 echo.
 pause
 exit /b %PSD_EXIT%
+
+:LAUNCH
+rem Runs minimized on every click; never rely on the current directory (started
+rem from UNC, cmd switches to C:\Windows).
+rem SRC must not end with "\": the exe would read \" as an escaped quote.
+set "SRC=%~dp0"
+set "SRC=%SRC:~0,-1%"
+set "EXE=Police-Entry-Manager.exe"
+if /i "%~1"=="full" set "EXE=Police-Document-Manager.exe"
+set "DST=%ProgramData%\PoliceDocSys"
+set "LOCK=%DST%\%EXE%.lock"
+
+rem ProgramData lets other accounts only read what one account created, so the
+rem creator opens the folder to every signed-in account; otherwise nobody else
+rem could update the copy.
+mkdir "%DST%" 2>nul && icacls "%DST%" /grant "*S-1-5-11:(OI)(CI)M" /q >nul 2>nul
+
+rem robocopy /L only compares size and time: 0 = same, 1-7 = differs, 8+ = error.
+robocopy "%SRC%" "%DST%" "%EXE%" /L /R:0 /W:0 >nul 2>nul
+if errorlevel 8 goto :RUN
+if not errorlevel 1 goto :RUN
+
+rem Holding LOCK open means "copying": a second click meanwhile just ends, the
+rem first one will start the program. Windows frees it even if this is killed.
+rem LOCK missing after a failed open means it cannot be created: start anyway.
+set "BUSY=1"
+2>nul (9>"%LOCK%" call :UPDATE)
+if defined BUSY if exist "%LOCK%" exit /b 0
+del "%LOCK%" 2>nul
+
+:RUN
+rem Old copies still running cannot be deleted; they go on a later click.
+del /q "%DST%\*.old" 2>nul
+set "RUN=%DST%\%EXE%"
+if not exist "%RUN%" set "RUN=%SRC%\%EXE%"
+rem Test switch: record what would be started instead of starting it.
+rem No start /D: it fails outright when that folder does not exist.
+if defined PSD_LAUNCH_DRYRUN_LOG >>"%PSD_LAUNCH_DRYRUN_LOG%" echo "%RUN%" --db-dir "%SRC%"
+if not defined PSD_LAUNCH_DRYRUN_LOG start "" "%RUN%" --db-dir "%SRC%"
+exit /b 0
+
+:UPDATE
+rem A running exe cannot be overwritten but can be renamed. No rollback: if a
+rem step fails, :RUN uses whatever is there and the next click tries again.
+set "BUSY="
+copy /y "%SRC%\%EXE%" "%DST%\%EXE%.new" >nul 2>nul || goto :UPDATE_END
+ren "%DST%\%EXE%" "%EXE%.%RANDOM%.old" 2>nul
+ren "%DST%\%EXE%.new" "%EXE%" 2>nul
+:UPDATE_END
+del "%DST%\%EXE%.new" 2>nul
+exit /b 0
 
 # POWERSHELL-BEGIN
 $ErrorActionPreference = 'Stop'
@@ -126,31 +182,63 @@ try {
         throw '找不到要建立捷徑的資料夾。'
     }
 
-    $fullDestination = Join-Path $parentDirectory '公文收發管理系統.lnk'
-    $entryDestination = Join-Path $parentDirectory '公文快速登錄系統.lnk'
-    if ((Test-Path -LiteralPath $fullDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $fullDestination) -and
-            -not (Test-Path -LiteralPath $fullDestination -PathType Leaf))) {
-        throw '公文收發管理系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    # 捷徑名稱帶資料夾名稱：舊年度資料夾與本年度放在同一層時，各自的捷徑不會互相覆蓋。
+    # ⚠️ 不可用 Split-Path -Leaf：Windows PowerShell 5.1 對 \\srv\share 會回空字串。
+    $folderName = $uncDirectory.TrimEnd([char] 92).Split([char] 92)[-1]
+    if ([string]::IsNullOrWhiteSpace($folderName)) {
+        throw '無法取得資料夾名稱。'
     }
-    if ((Test-Path -LiteralPath $entryDestination -PathType Container) -or
-            ((Test-Path -LiteralPath $entryDestination) -and
-            -not (Test-Path -LiteralPath $entryDestination -PathType Leaf))) {
-        throw '公文快速登錄系統.lnk 已被資料夾或其他非檔案項目占用，請先移除。'
+    $batPath = Join-Path $uncDirectory ([IO.Path]::GetFileName($env:PSD_BAT_FILE))
+    $shortcuts = @(
+        @{ Name = '公文收發管理系統'; Exe = $fullExe; Mode = 'full' },
+        @{ Name = '公文快速登錄系統'; Exe = $entryExe; Mode = 'entry' }
+    )
+    foreach ($item in $shortcuts) {
+        $item.Destination = Join-Path $parentDirectory ($item.Name + '（' + $folderName + '）.lnk')
+        if ((Test-Path -LiteralPath $item.Destination) -and
+                -not (Test-Path -LiteralPath $item.Destination -PathType Leaf)) {
+            throw ([IO.Path]::GetFileName($item.Destination) +
+                ' 已被資料夾或其他非檔案項目占用，請先移除。')
+        }
     }
 
+    # 捷徑執行本 BAT（最小化），由它把 exe 複製到本機後啟動；不設工作目錄，BAT 不依賴它。
+    # 圖示取本機複本（位置須與 :LAUNCH 的 DST 一致）：指向網路上的 exe 時，伺服器本機建的捷徑
+    # 會被存成 \\%COMPUTERNAME%\…，或以 IP 連線時，檔案總管都顯示空白。各電腦第一次啟動前是空白。
+    $localDirectory = Join-Path $env:ProgramData 'PoliceDocSys'
     $shell = New-Object -ComObject WScript.Shell
-    $fullShortcut = $shell.CreateShortcut($fullDestination)
-    $fullShortcut.TargetPath = $fullExe
-    $fullShortcut.WorkingDirectory = $uncDirectory
-    $fullShortcut.IconLocation = $fullExe + ',0'
-    $fullShortcut.Save()
-    $entryShortcut = $shell.CreateShortcut($entryDestination)
-    $entryShortcut.TargetPath = $entryExe
-    $entryShortcut.WorkingDirectory = $uncDirectory
-    $entryShortcut.IconLocation = $entryExe + ',0'
-    $entryShortcut.Save()
+    foreach ($item in $shortcuts) {
+        $shortcut = $shell.CreateShortcut($item.Destination)
+        $shortcut.TargetPath = $batPath
+        $shortcut.Arguments = $item.Mode
+        $shortcut.WindowStyle = 7
+        $shortcut.IconLocation = (Join-Path $localDirectory ([IO.Path]::GetFileName($item.Exe))) + ',0'
+        $shortcut.Save()
+    }
+
+    # 舊版 BAT 建的固定名稱捷徑直接指向網路上的 exe，留著使用者會繼續點它；
+    # 只刪指向本資料夾的，指向別處或讀不出目標的不動。
+    $notRemoved = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $shortcuts) {
+        $oldPath = Join-Path $parentDirectory ($item.Name + '.lnk')
+        if (-not (Test-Path -LiteralPath $oldPath -PathType Leaf)) { continue }
+        try {
+            $oldTarget = [string] $shell.CreateShortcut($oldPath).TargetPath
+        } catch {
+            continue
+        }
+        if (-not $oldTarget.Equals($item.Exe, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        try {
+            Remove-Item -LiteralPath $oldPath -Force
+        } catch {
+            $notRemoved.Add($item.Name + '.lnk')
+        }
+    }
+
     [Console]::WriteLine('捷徑建立完成：' + $parentDirectory)
+    if ($notRemoved.Count -gt 0) {
+        [Console]::WriteLine('舊捷徑無法刪除，請手動移除：' + ($notRemoved -join '、'))
+    }
     exit 0
 } catch {
     $detail = $_.Exception.Message

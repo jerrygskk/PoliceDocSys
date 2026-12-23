@@ -28,7 +28,7 @@ matplotlib（產品現況）與 QtCanvas 畫成**同尺寸 PNG**，再用客觀�
 TICKET_ROW_H…）換算，不用魔術數字。
 
 用法：
-    $env:QT_QPA_PLATFORM='offscreen'; python tools/render_diff.py
+    $env:QT_QPA_PLATFORM='offscreen'; python tools/render_diff.py --db-dir tmp/print-baseline
 
 輸出：
     - stdout：逐案例逐頁列出四項實測值與是否超標。
@@ -55,7 +55,7 @@ import tabs.tab_print as tp
 from lib.print_canvas import A4_H_IN, A4_W_IN, QtCanvas
 from tools.engine_diff import _case_page_specs
 from tools.mpl_canvas import mpl_text_width_pt
-from tools.print_baseline import CASES, _case_key
+from tools.print_baseline import require_cases, _case_key
 
 OUT_DIR = os.path.join("docs", "render_diff")
 
@@ -487,14 +487,14 @@ def _eval_page(case, page_idx, kind, kw, dpi=None):
     }
 
 
-def _eval_all(dpi):
+def _eval_all(dpi, cases):
     """跑一輪全部案例全部頁的評估，回傳 results 清單。"""
     from PySide6.QtGui import QGuiApplication
     app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
 
     results = []
     try:
-        for db, date_str, desc in CASES:
+        for db, date_str, desc in cases:
             case = _case_key(db, date_str)
             specs = _case_page_specs(db, date_str)
             page_idx = 0
@@ -538,12 +538,12 @@ def _print_results(results, save_images=True):
     return 0
 
 
-def run(dpi=None):
+def run(db_dir, dpi=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    results = _eval_all(dpi or _RENDER_DPI)
+    results = _eval_all(dpi or _RENDER_DPI, require_cases(db_dir))
     return _print_results(results, save_images=True)
 
 
@@ -631,21 +631,21 @@ def _mutated_text_pure_ink_centroid(self, x, y, s, *, size, bold=False,
     self.painter.setPen(old_pen)
 
 
-def _selftest(dpi=300):
+def _selftest(dpi, cases):
     """驗證這張網在指定 dpi 下有沒有鑑別力（STAGE2-FIX3 問題 3：門檻改用
     pt 之後，必須在 150／300／600 三種 dpi 下分別跑過，確認網沒有變鬆）。"""
     from unittest import mock
     from lib.print_canvas import QtCanvas
 
     print(f"========== --selftest（dpi={dpi}）情境 1／3：無突變（應全部 PASS） ==========")
-    results = _eval_all(dpi)
+    results = _eval_all(dpi, cases)
     code_baseline = _print_results(results, save_images=False)
     baseline_ok = code_baseline == 0
     print(f"[selftest] 情境 1（無突變）：{'符合預期（PASS）' if baseline_ok else '不符合預期（應 PASS 卻沒有）'}")
 
     print("\n========== --selftest 情境 2／3：注入粗體失效突變（應多數頁面 FAIL） ==========")
     with mock.patch.object(QtCanvas, "_font", _mutated_font_force_regular(QtCanvas._font)):
-        results_bold = _eval_all(dpi)
+        results_bold = _eval_all(dpi, cases)
     code_bold = _print_results(results_bold, save_images=False)
     bold_fail_pages = [
         r for r in results_bold
@@ -659,7 +659,7 @@ def _selftest(dpi=300):
 
     print("\n========== --selftest 情境 3／3：注入墨跡框置中突變（應 FAIL） ==========")
     with mock.patch.object(QtCanvas, "text", _mutated_text_pure_ink_centroid):
-        results_center = _eval_all(dpi)
+        results_center = _eval_all(dpi, cases)
     code_center = _print_results(results_center, save_images=False)
     center_ok = code_center != 0
     print(f"[selftest] 情境 3（墨跡框置中）：{'符合預期（FAIL）' if center_ok else '不符合預期（應 FAIL 卻 PASS）'}")
@@ -673,6 +673,7 @@ def _selftest(dpi=300):
 
 def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db-dir", required=True, help="合成列印基準資料夾")
     parser.add_argument("--dpi", type=int, default=None,
                          help=f"量測解析度，預設 {_RENDER_DPI}（STAGE2-FIX2-BRIEF 問題 4：驗收改在 300dpi 跑）")
     parser.add_argument("--selftest", action="store_true",
@@ -687,5 +688,5 @@ if __name__ == "__main__":
     except Exception:
         pass
     if args.selftest:
-        sys.exit(_selftest(args.dpi or _RENDER_DPI))
-    sys.exit(run(dpi=args.dpi))
+        sys.exit(_selftest(args.dpi or _RENDER_DPI, require_cases(args.db_dir)))
+    sys.exit(run(args.db_dir, dpi=args.dpi))

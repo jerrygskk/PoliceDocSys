@@ -595,8 +595,17 @@ class TabDBBrowse(BaseTab):
         """逾期未回篩選切換：不重算 matchedCols，直接重跑可見性。"""
         self._applyRowVisibility(key)
 
+    def _refreshTaskAfterDateChange(self, key):
+        loaded = getattr(self, "_task_loaded_day", None)
+        if key == "task" and loaded is not None and loaded != self._today():
+            self._reload(key)
+            return True
+        return False
+
     def _applyRowVisibility(self, key):
         """單 pass 同時考慮搜尋 filter 與逾期篩選，setRowHidden，更新 footer。"""
+        if self._refreshTaskAfterDateChange(key):
+            return
         u = self._ui[key]
         table = u["table"]
         if not table:
@@ -759,6 +768,8 @@ class TabDBBrowse(BaseTab):
                 msgCritical("DB錯誤", f"載入資料失敗：{e}")
                 return
 
+        if key == "task":
+            self._task_loaded_day = self._today_cache
         id_col = meta["id_col"]
         table.setRowCount(0)
         order = []
@@ -1227,7 +1238,8 @@ class TabDBBrowse(BaseTab):
             return
         path, status = resolveArchivedPdf(self.db_path, key, fname)
         if status == "ok":
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                msgWarning("無法開啟電子檔", "請確認電腦已安裝可開啟 PDF 的程式。")
             return
         if status == "noroot":
             msgWarning("尚未設定歸檔資料夾",
@@ -1328,6 +1340,8 @@ class TabDBBrowse(BaseTab):
                 continue
             if not self._ui.get(key, {}).get("table"):
                 continue
+            if self._refreshTaskAfterDateChange(key):
+                continue
             try:
                 sig = self._tableSignature(key)
             except Exception:
@@ -1356,6 +1370,7 @@ class TabDBBrowse(BaseTab):
         if key not in self.allowed_keys:
             return
         if key in getattr(self, "_loaded_keys", set()):
+            self._refreshTaskAfterDateChange(key)
             return
         runWithBusy(self._inner, lambda: self.buildInitial(key),
                     text="載入資料中，請稍候…")

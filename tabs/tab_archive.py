@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from lib.base_tab import BaseTab
 from lib.db_utils import getResourcePath, archiveDefaultDir, getSetting, ARCHIVE_ROOT_KEY
-from ui_utils import loadUi, msgCritical, msgInfo, confirmBox, reportError
+from ui_utils import loadUi, msgCritical, msgInfo, msgWarning, confirmBox, reportError
 from lib.auth_manager import AuthManager
 from lib.archive_text import (
     _trimName, _tokenize, _parseDate, _sanitize, _pkOf,
@@ -33,6 +33,14 @@ _BUSY_ROW_THRESHOLD = 100
 _SEL_BAR_COLOR = "#3f6fb5"
 _RESTORE_RENAME_ATTEMPTS = 3
 
+
+def _pendingArchiveSql(key, prefix=""):
+    subj = "subject_summary" if key == "crim" else "subject"
+    return (
+        f"({prefix}is_electronic IS NULL OR {prefix}is_electronic = '') "
+        f"AND {prefix}{subj} IS NOT NULL AND {prefix}{subj} != '' "
+        f"AND {prefix}report_date IS NOT NULL AND {prefix}report_date != ''"
+    )
 
 def _restoreArchiveFilename(new_path, old_path, db_error):
     """DB 寫入失敗後盡力把 PDF 還原原名，失敗時保留完整例外鏈。
@@ -306,13 +314,8 @@ class TabArchive(BaseTab):
                 self._autoloadDefault(key)
 
     def _onShown(self, idx):
-        """本頁被切換顯示時，自動帶入歸檔根資料夾（尚未選擇時）。"""
-        if idx != getattr(self, "_tab_index", -1):
-            return
-        self._updateArchWarn()
-        if AuthManager.instance().is_manager():
-            for key in ("crim", "gen"):
-                self._autoloadDefault(key)
+        if idx == getattr(self, "_tab_index", -1):
+            self.on_activated()
 
     def _updateArchWarn(self):
         has_root = bool(getSetting(self.db_path, ARCHIVE_ROOT_KEY, "").strip())
@@ -608,7 +611,7 @@ class TabArchive(BaseTab):
         conn = self._getConn()
         try:
             changed_ids = [str(row[0]) for row in conn.execute(
-                f"SELECT doc_id FROM {meta['base']} WHERE last_modified > ?",
+                f"SELECT doc_id FROM {meta['base']} WHERE last_modified >= ?",
                 (since,)).fetchall()]
         finally:
             conn.close()
@@ -680,16 +683,12 @@ class TabArchive(BaseTab):
         排除已軟刪除的空殼：刪除是清空式 UPDATE（案由/主旨設 NULL），
         這類列雖 is_electronic 空但已無內容，不應出現在待歸檔。"""
         meta = META[key]
-        # 底層內容欄（案由/主旨）為空即視為已刪除空殼
-        subj_base = "subject_summary" if key == "crim" else "subject"
         conn = self._getConn()
         try:
             cur = conn.execute(
                 f"SELECT * FROM {meta['view']} v "
                 f"JOIN {meta['base']} b ON v.\"{meta['id_col']}\" = b.doc_id "
-                f"WHERE (b.is_electronic IS NULL OR b.is_electronic = '') "
-                f"AND b.{subj_base} IS NOT NULL AND b.{subj_base} != '' "
-                f"AND (b.report_date IS NOT NULL AND b.report_date != '')")
+                f"WHERE {_pendingArchiveSql(key, 'b.')}")
             names = [d[0] for d in cur.description]
             return [dict(zip(names, row)) for row in cur.fetchall()]
         finally:
@@ -1128,9 +1127,11 @@ class TabArchive(BaseTab):
         conn = None
         try:
             conn = self._getConn()
-            conn.execute(
-                f"UPDATE {meta['base']} SET is_reported=1 WHERE doc_id=?",
+            cur = conn.execute(
+                f"UPDATE {meta['base']} SET is_reported=1 WHERE doc_id=? "
+                f"AND {_pendingArchiveSql(key)}",
                 (doc_id,))
+            changed = cur.rowcount == 1
             conn.commit()
         except Exception as e:
             reportError("寫入資料庫失敗", e)
@@ -1138,6 +1139,11 @@ class TabArchive(BaseTab):
         finally:
             if conn:
                 conn.close()
+        if not changed:
+            self._loadDocs(key)
+            self._rematch(key)
+            msgWarning("無法歸檔", "這筆公文已不符合待歸檔條件，清單已更新。")
+            return
         # 成功不跳提示（僅失敗才提示）；不清空 PK 搜尋：差異更新待歸檔＋刷新候選 PDF
         self._diffDocs(key)
         self._rematch(key)
@@ -1214,11 +1220,14 @@ class TabArchive(BaseTab):
         try:
             conn = self._getConn()
             cur = conn.execute(
-                f"UPDATE {meta['base']} SET is_electronic=?, is_reported=1 WHERE doc_id=?",
+                f"UPDATE {meta['base']} SET is_electronic=?, is_reported=1 WHERE doc_id=? "
+                f"AND {_pendingArchiveSql(key)}",
                 (new_name, pk))
-            if cur.rowcount != 1:
-                raise LookupError(f"歸檔資料不存在：{pk}")
-            conn.commit()
+            changed = cur.rowcount == 1
+            if changed:
+                conn.commit()
+            else:
+                conn.rollback()
         except Exception as e:
             if conn:
                 conn.rollback()
@@ -1231,6 +1240,17 @@ class TabArchive(BaseTab):
         finally:
             if conn:
                 conn.close()
+
+        if not changed:
+            stale = LookupError("這筆公文已不符合待歸檔條件")
+            restore_error = _restoreArchiveFilename(new_path, old_path, stale)
+            if restore_error is None:
+                self._loadDocs(key)
+                self._rematch(key)
+                msgWarning("無法歸檔", "這筆公文已不符合待歸檔條件，清單已更新。")
+            else:
+                reportError("歸檔未完成且檔名無法還原", restore_error)
+            return
 
         # 成功不跳提示（僅失敗才提示）
         # 該 PDF 已改名；該筆已歸檔 → 重載未歸檔清單、清空預覽、重新比對
@@ -1306,10 +1326,13 @@ class TabArchive(BaseTab):
                     self._forceReload(k)
         # 參照表改名（設定頁改過）→ 重載待歸檔清單反映新名稱；清案類別名快取。
         if getattr(self, "_ref_changed", False):
+            self._name_dict = None
             self._casetype_alias_map = None  # 清快取，下次 _docTokens 重載
             for key in ("crim", "gen"):
                 if self._ui.get(key, {}).get("doc"):
+                    self._loadPeople(key)
                     self._loadDocs(key)
+                    self._rematch(key)
                     try:
                         self._sigs[key] = self._tableSignature(key)
                     except Exception:

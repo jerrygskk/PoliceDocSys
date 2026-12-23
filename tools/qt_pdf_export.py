@@ -7,7 +7,7 @@
 偏移。本腳本會把兩者印出來對照，不吻合就直接中止。
 
 用法：
-    python tools/qt_pdf_export.py --out 輸出資料夾 [--resolution 1200]
+    python tools/qt_pdf_export.py --db-dir tmp/print-baseline --out 輸出資料夾 [--resolution 1200]
 """
 
 import argparse
@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tabs.tab_print as tp
 from lib.print_canvas import QtCanvas, A4_W_IN, A4_H_IN
 from tools.render_diff import _case_page_specs
-from tools.print_baseline import CASES, FROZEN_PRINT_DATE, _case_key
+from tools.print_baseline import require_cases, FROZEN_PRINT_DATE, _case_key
 
 
 def _export_case(db, date_str, out_path, resolution):
@@ -74,6 +74,7 @@ def _inspect_pdf(path):
 
 def main():
     ap = argparse.ArgumentParser(description="QtCanvas → QPdfWriter 向量 PDF")
+    ap.add_argument("--db-dir", required=True, help="合成列印基準資料夾")
     ap.add_argument("--out", required=True, help="輸出資料夾")
     ap.add_argument("--resolution", type=int, default=1200,
                     help="QPdfWriter 解析度（預設 1200，Qt 預設值）")
@@ -94,7 +95,7 @@ def main():
 
     print(f"QPdfWriter resolution = {args.resolution} dpi")
     ok = True
-    for db, date_str, desc in CASES:
+    for db, date_str, desc in require_cases(args.db_dir):
         if only and date_str not in only:
             continue
         case = _case_key(db, date_str)

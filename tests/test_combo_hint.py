@@ -216,5 +216,40 @@ class TestTicketCombosHaveNoHint(unittest.TestCase):
         self.assertIsNone(getattr(combo, "_hint_filter", None))
 
 
+
+def test_repeated_filter_setup_reuses_completer_and_current_data(qtbot):
+    from PySide6.QtCore import QModelIndex, SIGNAL
+    from PySide6.QtWidgets import QComboBox
+
+    combo = QComboBox()
+    combo.setEditable(True)
+    qtbot.addWidget(combo)
+    setupFilterCombo(combo, [("old", "Synthetic old")])
+    completer = combo.completer()
+    model = completer.model()
+    signal = SIGNAL("textEdited(QString)")
+    receivers = combo.lineEdit().receivers(signal)
+    for _ in range(100):
+        setupFilterCombo(combo, [("new", "Synthetic new")],
+                         alias_map={"Synthetic new": ["Alias"]})
+
+    assert combo.completer() is completer
+    assert combo.completer().model() is model
+    assert combo.lineEdit().receivers(signal) == receivers
+    assert model.rowCount() == 2
+    assert model.item(1).text() == "Alias → Synthetic new"
+
+    combo.lineEdit().textEdited.emit("Synthetic")
+    assert combo.findData("old") == -1
+    assert combo.findData("new") > 0
+
+    # 別名字串把正式清單濾空，選候選仍應回填新資料中的 id。
+    combo.lineEdit().textEdited.emit("Alias")
+    completer.setCompletionPrefix("Alias")
+    alias_index = completer.completionModel().index(0, 0)
+    assert alias_index.data() == "Alias → Synthetic new"
+    completer.activated[QModelIndex].emit(alias_index)
+    qtbot.waitUntil(lambda: combo.currentData() == "new")
+
 if __name__ == "__main__":
     unittest.main()

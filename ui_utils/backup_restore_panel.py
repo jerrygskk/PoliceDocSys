@@ -211,21 +211,19 @@ class BackupRestorePanel(QWidget):
             msgWarning("無法還原", msg, self)
             return
 
-        # 他機使用中即擋（best-effort：鎖檔非本實例且未過期）
-        try:
-            info = app_lock.read_lock(app_lock.lock_file_path(self.db_path))
-            machine, _user, pid = app_lock.current_identity()
-            now_iso = datetime.now().isoformat(timespec="seconds")
-            if (info and not app_lock.is_mine(info, machine, pid)
-                    and not app_lock.is_stale(info.get("heartbeat", ""), now_iso)):
-                who = info.get("user") or "其他使用者"
-                mc = info.get("machine") or "其他電腦"
-                msgWarning("無法還原",
-                           f"{who}（電腦 {mc}）目前正在使用本系統，"
-                           "還原可能造成資料毀損。請待其關閉後再還原。", self)
-                return
-        except Exception:
-            pass   # 鎖檔判斷失敗不阻擋還原（純勸導層）
+        def otherInstanceBlocksRestore():
+            info = app_lock.active_other_instance(self.db_path)
+            if not info:
+                return False
+            who = info.get("user") or "其他使用者"
+            machine = info.get("machine") or "其他電腦"
+            msgWarning("無法還原",
+                       f"{who}（電腦 {machine}）目前正在使用本系統，請待其關閉後再還原。",
+                       self)
+            return True
+
+        if otherInstanceBlocksRestore():
+            return
 
         if not confirmBox(
                 "還原備份",
@@ -237,6 +235,8 @@ class BackupRestorePanel(QWidget):
                 parent=self):
             return
 
+        if otherInstanceBlocksRestore():
+            return
         ok, msg = restore_backup(self.db_path, src_path)
         if not ok:
             msgCritical("還原失敗", msg, self)

@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_MARKER_MODULES = {
     "pure": {
         "test_app_lock.py", "test_app_profile.py", "test_archive_text.py",
-        "test_date_guard.py", "test_environment_contract.py",
+        "test_date_guard.py", "test_db_dir.py",
+        "test_environment_contract.py",
         "test_error_msg.py",
         "test_no_pii.py", "test_pytest_infrastructure.py",
         "test_ref_sort.py", "test_release_documentation_contract.py",
@@ -66,11 +67,13 @@ EXPECTED_MARKER_MODULES = {
         "test_ticket_tab.py", "test_ui_load.py", "test_window_geometry.py",
     },
     "shell": {
-        "test_lazy_tab_loading.py", "test_logout_gui_pilot.py",
+        "test_lazy_tab_loading.py", "test_local_launch_startup.py",
+        "test_logout_gui_pilot.py",
         "test_standalone_shell.py", "test_startup_failure.py",
     },
     "packaging": {
-        "test_bundle_deps.py", "test_print_baseline.py", "test_pyi_prune.py",
+        "test_bundle_deps.py", "test_launch_bat.py", "test_print_baseline.py",
+        "test_pyi_prune.py",
         "test_standalone_packaging.py",
     },
 }

@@ -1075,6 +1075,7 @@ class TabPrint(BaseTab):
             self._layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
 
         self._pdf_bytes   = None
+        self._generated_date = None
         self._page_specs  = None    # 向量列印用頁面規格（見 generate_pages()）
         self._gen_sig     = None    # 上次「產生」當下的標題指紋，供偵測過期
         self._refresh_title_warn()
@@ -1243,6 +1244,7 @@ class TabPrint(BaseTab):
         if png_list is None:
             self._on_fail('查無資料')
         else:
+            self._generated_date = date_str
             self._on_done(png_list, pdf_bytes, page_specs)
 
     def _on_done(self, png_list, pdf_bytes, page_specs):
@@ -1282,7 +1284,7 @@ class TabPrint(BaseTab):
     def _on_download(self):
         if not self._pdf_bytes:
             return
-        date_str = self.date_edit.date().toString('yyyy-MM-dd')
+        date_str = self._generated_date
         path, _ = QFileDialog.getSaveFileName(
             None, '儲存 PDF', f'簽收表_{date_str}.pdf', 'PDF 檔案 (*.pdf)')
         if path:

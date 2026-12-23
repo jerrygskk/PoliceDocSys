@@ -517,6 +517,39 @@ class TestListVerifyRestore(unittest.TestCase):
         self.assertTrue(any(x.startswith(db_backup.PRERESTORE_PREFIX)
                             for x in os.listdir(self.tmp)))
 
+    def test_restore_strict_check_rejects_empty_and_unrelated_sqlite(self):
+        empty = os.path.join(self.tmp, "empty.db")
+        with open(empty, "wb"):
+            pass
+        unrelated = os.path.join(self.tmp, "unrelated.db")
+        with sqlite3.connect(unrelated) as conn:
+            conn.execute("CREATE TABLE Example(id TEXT)")
+        conn.close()
+        for src in (empty, unrelated):
+            with self.subTest(src=src):
+                self.assertFalse(db_backup.verify_backup(src)[0])
+                self.assertFalse(db_backup.restore_backup(self.db, src)[0])
+        self.assertFalse(any(name.startswith(db_backup.PRERESTORE_PREFIX)
+                             for name in os.listdir(self.tmp)))
+
+    def test_restore_precheck_failure_preserves_existing_database(self):
+        src = os.path.join(self.tmp, "candidate.db")
+        self.assertTrue(db_backup.do_backup(self.db, src))
+        with open(self.db, "rb") as handle:
+            original = handle.read()
+
+        def reject(snapshot):
+            self.assertNotEqual(src, snapshot)
+            self.assertTrue(db_backup.verify_backup(snapshot)[0])
+            return False, "合成驗證拒絕"
+
+        self.assertEqual(db_backup.restore_backup(self.db, src, precheck=reject),
+                         (False, "合成驗證拒絕"))
+        with open(self.db, "rb") as handle:
+            self.assertEqual(original, handle.read())
+        self.assertFalse(any(name.startswith((db_backup.PRERESTORE_PREFIX, ".restore-"))
+                             for name in os.listdir(self.tmp)))
+
     def test_restore_missing_source(self):
         ok, _ = db_backup.restore_backup(
             self.db, os.path.join(self.tmp, "nope.db"))

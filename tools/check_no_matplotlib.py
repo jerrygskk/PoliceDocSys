@@ -30,7 +30,7 @@
 都沒攔到，最後再檢查一次 `sys.modules` 保底（雙重確認 hook 沒有漏放行）。
 
 用法：
-    python tools/check_no_matplotlib.py
+    python tools/check_no_matplotlib.py --db-dir tmp/print-baseline
 """
 
 import ast
@@ -134,7 +134,7 @@ def _iter_submodule_names(package_name):
     return names
 
 
-def runtime_scan():
+def runtime_scan(cases):
     """裝好 hook 後，import 產品路徑上的所有模組並實跑一次
     `generate_pages()`。回傳 (ok, message)。"""
     try:
@@ -152,9 +152,7 @@ def runtime_scan():
         from PySide6.QtGui import QGuiApplication
         app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
 
-        db_path, date_str = "dbfile.db", "2026-05-11"
-        if not os.path.exists(db_path):
-            return False, f"[X] 找不到測試資料庫：{db_path}（需在專案根目錄執行）"
+        db_path, date_str, _desc = cases[0]
 
         png_list, pdf_bytes, page_specs = tp.generate_pages(db_path, date_str)
     except _BlockedImportError as e:
@@ -177,6 +175,12 @@ def runtime_scan():
 
 
 def main():
+    import argparse
+    from tools.print_baseline import require_cases
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db-dir", required=True, help="合成列印基準資料夾")
+    cases = require_cases(parser.parse_args().db_dir)
     ok_all = True
 
     # 關卡 1：靜態掃描（先跑，不需要 QApplication／DB）。
@@ -195,7 +199,7 @@ def main():
 
     # 關卡 2：runtime hook（即使關卡 1 已失敗也照跑，累積回報全部問題）。
     _install_guard()
-    ok, msg = runtime_scan()
+    ok, msg = runtime_scan(cases)
     print(msg)
     ok_all = ok_all and ok
 

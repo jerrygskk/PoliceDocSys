@@ -9,6 +9,7 @@ tab_settings.py — 資料庫設定 Tab
 import os
 import sys
 import shutil
+import sqlite3
 import subprocess
 from datetime import datetime
 
@@ -25,10 +26,11 @@ from PySide6.QtWidgets import (
 from lib.app_profile import AppProfile, FULL_PROFILE
 from lib.base_tab import BaseTab
 from lib.auth_manager import AuthManager
-from lib.db_backup import formatDocCounts
+from lib import app_lock
+from lib.db_backup import do_backup, formatDocCounts
 from lib.db_utils import (
-    getResourcePath,
-    performYearEndReset, getSetting, ARCHIVE_ROOT_KEY,
+    getResourcePath, resolveDbDir,
+    performYearEndReset, ResetCleanupError, getSetting, ARCHIVE_ROOT_KEY,
     getConn, REWARD_ACTIVE_SQL, writeAudit, writeAuditSafe, buildDetail,
 )
 from lib.ticket_utils import TICKET_ACTIVE_SQL
@@ -694,7 +696,14 @@ class TabSettings(BaseTab):
         pwd = self.w_password.text()
         if not pwd:
             return
-        ok = AuthManager.instance().login(pwd, self.db_path)
+        try:
+            ok = AuthManager.instance().login(pwd, self.db_path, raise_db_error=True)
+        except sqlite3.Error as error:
+            reportError("無法讀取登入資料", error, self.tab_widget)
+            self.lbl_login_err.setText("目前無法讀取登入資料，請稍後再試。")
+            self.w_password.clear()
+            self.w_password.setFocus()
+            return
         if ok:
             self.lbl_login_err.setText("")
             self.w_password.clear()
@@ -764,18 +773,11 @@ class TabSettings(BaseTab):
         # 系統設定子頁：兩身分都可進；簽收表標題／閒置逾時面板僅 admin
         # （setEnabled(False) 停用整塊含所有輸入路徑；面板 _save 另有權限 guard 保底）
         # 歸檔資料夾面板維持 admin/archive 皆可改（比照原 Dialog 開放範圍）
-        if getattr(self, "_panel_print_title", None):
-            self._panel_print_title.setEnabled(is_admin)
-        if getattr(self, "_panel_idle", None):
-            self._panel_idle.setEnabled(is_admin)
-        if getattr(self, "_panel_input_lock", None):
-            self._panel_input_lock.setEnabled(is_admin)
-        if getattr(self, "_panel_backup", None):
-            self._panel_backup.setEnabled(is_admin)
-        if getattr(self, "_panel_input_mode", None):
-            self._panel_input_mode.setEnabled(is_admin)
-        if getattr(self, "_panel_ticket_len", None):
-            self._panel_ticket_len.setEnabled(is_admin)
+        panels = getattr(self, "_system_panels_by_key", {})
+        archive_panel = getattr(self, "_panel_archive_root", None)
+        for panel in panels.values():
+            if panel is not None and panel is not archive_panel:
+                panel.setEnabled(is_admin)
 
     # ── 身份切換監聽：登出時回到密碼驗證畫面 ─────────────────────
     def _onRoleChanged(self, role):
@@ -829,15 +831,14 @@ class TabSettings(BaseTab):
     # ── 系統設定子頁（歸檔資料夾／簽收表標題／閒置逾時／唯讀設定四面板）──────
     def _loadSystem(self):
         """切入系統設定子頁時重讀各面板的 DB 值，確保畫面與 DB 一致。"""
-        for p in (getattr(self, "_panel_archive_root", None),
-                  getattr(self, "_panel_print_title", None),
-                  getattr(self, "_panel_idle", None),
-                  getattr(self, "_panel_input_lock", None),
-                  getattr(self, "_panel_backup", None),
-                  getattr(self, "_panel_input_mode", None),
-                  getattr(self, "_panel_ticket_len", None)):
-            if p:
-                p.reload()
+        for panel in self._systemPanels():
+            panel.reload()
+
+    def _systemPanels(self):
+        panels = getattr(self, "_system_panels_by_key", {})
+        for key in self._SYSTEM_PANEL_ORDER:
+            if panels.get(key) is not None:
+                yield panels[key]
 
     # ── 備份還原子頁 ────────────────────────────────────────────
     def _loadBackup(self):
@@ -848,6 +849,16 @@ class TabSettings(BaseTab):
     # ── 跨年度重置 ──────────────────────────────────────────────
     def _doReset(self):
         if not AuthManager.instance().is_admin():
+            return
+
+        def otherInstanceBlocksReset():
+            if not app_lock.active_other_instance(self.db_path):
+                return False
+            msgWarning("無法重置", "已有其他電腦正在使用本系統，請待其關閉後再重置。",
+                       self.tab_widget)
+            return True
+
+        if otherInstanceBlocksReset():
             return
         conn = None
         try:
@@ -866,7 +877,7 @@ class TabSettings(BaseTab):
             doc_summary=_resetSummary(doc_counts))
         if not dlg.exec():
             return
-        if not AuthManager.instance().is_admin():
+        if not AuthManager.instance().is_admin() or otherInstanceBlocksReset():
             return
 
         # 1.5 先寫稽核紀錄（在備份之前，使歷史 log 隨備份保存；
@@ -895,7 +906,9 @@ class TabSettings(BaseTab):
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             db_dir = os.path.dirname(os.path.abspath(self.db_path))
             auto_backup = os.path.join(db_dir, f"dbfile_backup_{ts}.db")
-            shutil.copy2(self.db_path, auto_backup)
+            if not do_backup(self.db_path, auto_backup):
+                msgCritical("備份失敗", "自動備份未完成，已中止重置。", self.tab_widget)
+                return
             # 修剪舊重置留底（保留最新 RESET_KEEP 份）
             from lib.db_backup import _prune_timestamped, _RESET_RE, RESET_PREFIX, RESET_KEEP
             _prune_timestamped(db_dir, _RESET_RE, RESET_PREFIX, RESET_KEEP)
@@ -914,18 +927,26 @@ class TabSettings(BaseTab):
             dest, _ = QFileDialog.getSaveFileName(
                 self.tab_widget, "另存備份",
                 f"dbfile_backup_{ts}.db", "SQLite 資料庫 (*.db)")
+            if not AuthManager.instance().is_admin() or otherInstanceBlocksReset():
+                return
             if dest:
                 try:
-                    shutil.copy2(self.db_path, dest)
+                    shutil.copy2(auto_backup, dest)
                 except Exception as e:
                     msgWarning("另存失敗",
                                f"另存備份失敗（自動備份仍存在）：\n{e}", self.tab_widget)
 
         # 4. 執行重置（破壞性，transaction 保護）
-        if not AuthManager.instance().is_admin():
+        if not AuthManager.instance().is_admin() or otherInstanceBlocksReset():
             return
         try:
             performYearEndReset(self.db_path)
+        except ResetCleanupError:
+            msgCritical("已重置但檔案清理未完成",
+                        "重置已完成，但舊資料可能仍殘留於檔案。請聯絡維護人員，"
+                        "不要再次重置。按下確定後程式會重新啟動。", self.tab_widget)
+            self._restartApp()
+            return
         except Exception as e:
             msgCritical("重置失敗",
                         f"重置過程發生錯誤，資料已還原至重置前狀態：\n{e}",
@@ -964,7 +985,9 @@ class TabSettings(BaseTab):
             try:
                 env = os.environ.copy()
                 env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-                subprocess.Popen([sys.executable], env=env)
+                # 一律帶啟動時已固定的絕對路徑：exe 在本機時沒有它會找不到資料庫；
+                # 不原樣傳回 sys.argv，相對路徑在切換工作目錄後會被解讀到別處。
+                subprocess.Popen([sys.executable, "--db-dir", resolveDbDir()], env=env)
             except Exception:
                 msgWarning("請手動重啟",
                            "自動重啟失敗，請手動重新開啟程式。", self.tab_widget)
@@ -1145,14 +1168,7 @@ class TabSettings(BaseTab):
 
     def _dirtyPanels(self):
         """系統設定子頁各面板中有未存變更者（切頁/離開提示用）。"""
-        return [p for p in (getattr(self, "_panel_archive_root", None),
-                            getattr(self, "_panel_print_title", None),
-                            getattr(self, "_panel_idle", None),
-                            getattr(self, "_panel_input_lock", None),
-                            getattr(self, "_panel_backup", None),
-                            getattr(self, "_panel_input_mode", None),
-                            getattr(self, "_panel_ticket_len", None))
-                if p and p.isDirty()]
+        return [panel for panel in self._systemPanels() if panel.isDirty()]
 
     def _promptUnsaved(self, context="edit"):
         """有未存排序或未存系統設定時詢問（兩者不會同時發生：

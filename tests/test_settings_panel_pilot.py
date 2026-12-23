@@ -297,6 +297,44 @@ def test_archive_root_rejects_blank_path_without_saving(qtbot, db_path):
         "留白存檔失敗後，原本的設定必須原封不動"
 
 
+def test_archive_subdirs_stay_blank_on_reload_and_suggest_only_when_picked(
+        qtbot, db_path, tmp_path, monkeypatch):
+    from lib import db_utils
+
+    root = tmp_path / "synthetic-archive"
+    root.mkdir()
+    (root / "刑案").mkdir()
+    (root / "一般").mkdir()
+    db_utils.setSetting(db_path, db_utils.ARCHIVE_ROOT_KEY, str(root))
+
+    panel = ArchiveRootPanel(db_path)
+    qtbot.addWidget(panel)
+    assert panel.cb_crim.findText("刑案") >= 0
+    assert panel.cb_gen.findText("一般") >= 0
+    assert panel.cb_crim.currentText() == panel.cb_gen.currentText() == ""
+    assert not panel.isDirty()
+    assert not panel._btn_save.isEnabled()
+
+    # 同一根目錄不會觸發路徑變動訊號，按挑選仍應讓未儲存的建議反映在鈕上。
+    monkeypatch.setattr(panels_module.QFileDialog, "getExistingDirectory",
+                        lambda *_args: str(root))
+    monkeypatch.setattr(db_utils, "toUncPath", lambda path: path)
+    panel._pick()
+    assert panel.cb_crim.currentText() == "刑案"
+    assert panel.cb_gen.currentText() == "一般"
+    assert panel.isDirty()
+    assert panel._btn_save.isEnabled()
+    assert db_utils.archiveSubdir(db_path, "crim") == ""
+
+    AuthManager.instance()._role = "user"
+    assert panel._save() is False
+    assert db_utils.archiveSubdir(db_path, "crim") == ""
+    panel.reload()
+    assert panel.cb_crim.currentText() == panel.cb_gen.currentText() == ""
+    assert not panel.isDirty()
+    assert not panel._btn_save.isEnabled()
+
+
 def test_idle_panel_rejects_close_not_greater_than_logout(qtbot, db_path):
     """強制關閉時間必須大於自動登出時間，否則使用者會在被登出前就先被關掉程式。
     驗證失敗時要提示且不得寫入。"""

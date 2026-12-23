@@ -381,16 +381,8 @@ class TabDispatch(BaseTab, InputLockMixin):
 
         today = datetime.now().strftime("%Y-%m-%d")
 
-        # 收集所有列的 doc_id（從 widget 或 item 讀取）
-        pending = []
-        for r in range(self.table.rowCount()):
-            lbl = self.table.cellWidget(r, 1)
-            doc_id = self._docIdFromLabel(lbl) if lbl else None
-            if not doc_id:
-                item = self.table.item(r, 1)
-                doc_id = item.text() if item else None
-            if doc_id:
-                pending.append((r, doc_id))
+        # 收集所有列（含重發），沿用預覽清單兩種編號呈現的共用讀取。
+        pending = list(self._rowDocIds(self.table).items())
 
         dispatch_day = (
             self.dispatch_date.date().toString("yyyy-MM-dd")
@@ -434,45 +426,59 @@ class TabDispatch(BaseTab, InputLockMixin):
         sql = (
             f'UPDATE "{self.DOC_TABLE}" '
             f'SET dispatch_date=?, sender_id=?, timestamp=? '
-            f'WHERE doc_id=?'
+            f'WHERE doc_id=? AND receive_date IS NOT NULL'
         )
         conn = None
         try:
             conn = self._getConn()
+            updated = []
             for seq, (row_idx, doc_id) in enumerate(pending):
                 ts     = datetime.now()
                 us     = (ts.microsecond + seq) % 1_000_000
                 ts_str = ts.strftime("%Y-%m-%d %H:%M:%S.") + f"{us:06d}"
-                conn.execute(sql, (dispatch_day, sender_id, ts_str, doc_id))
-
-                item = QTableWidgetItem(dispatch_day)
-                item.setTextAlignment(Qt.AlignCenter)
-                item.setForeground(QColor(_DISPATCH_DATE_COLOR))
-                self.table.setItem(row_idx, 6, item)
-
-                deadline_item = self.table.item(row_idx, 5)
-                deadline_val  = deadline_item.text() if deadline_item else ""
-                status        = calcOverdue(deadline_val, dispatch_day)
-                status_item   = QTableWidgetItem(status)
-                status_item.setTextAlignment(Qt.AlignCenter)
-                color = colorForStatus(status)
-                if color:
-                    status_item.setForeground(color)
-                self.table.setItem(row_idx, 7, status_item)
-
-                # 列已從未發文轉為已發文：重算編號欄可點狀態，
-                # 一般使用者的連結須即時鎖住（規則見 row_perm）
-                _, _perm = self._rowPermContext("dispatch", [])
-                clickable = canEditRow("dispatch", dispatched=True, **_perm)
-                setDocIdLinkCell(self.table, row_idx, 1, doc_id,
-                                 self._onEditRow, clickable=clickable)
-
+                cur = conn.execute(sql, (dispatch_day, sender_id, ts_str, doc_id))
+                if cur.rowcount == 1:
+                    updated.append((row_idx, doc_id))
             conn.commit()
-            self._pending.clear()          # 整表已送出，提醒解除
-            self._updatePendingBanner()
-            msgInfo("完成", f"已成功更新 {len(pending)} 筆發文日期（{dispatch_day}）")
         except Exception as e:
             reportError("更新失敗", e)
+            return
         finally:
             if conn:
                 conn.close()
+
+        for row_idx, doc_id in updated:
+            item = QTableWidgetItem(dispatch_day)
+            item.setTextAlignment(Qt.AlignCenter)
+            item.setForeground(QColor(_DISPATCH_DATE_COLOR))
+            self.table.setItem(row_idx, 6, item)
+
+            deadline_item = self.table.item(row_idx, 5)
+            deadline_val  = deadline_item.text() if deadline_item else ""
+            status        = calcOverdue(deadline_val, dispatch_day)
+            status_item   = QTableWidgetItem(status)
+            status_item.setTextAlignment(Qt.AlignCenter)
+            color = colorForStatus(status)
+            if color:
+                status_item.setForeground(color)
+            self.table.setItem(row_idx, 7, status_item)
+
+            # 列已從未發文轉為已發文：重算編號欄可點狀態，
+            # 一般使用者的連結須即時鎖住（規則見 row_perm）
+            _, _perm = self._rowPermContext("dispatch", [])
+            clickable = canEditRow("dispatch", dispatched=True, **_perm)
+            setDocIdLinkCell(self.table, row_idx, 1, doc_id,
+                             self._onEditRow, clickable=clickable)
+
+        updated_rows = {row_idx for row_idx, _ in updated}
+        for row_idx, _ in reversed(pending):
+            if row_idx not in updated_rows:
+                self.table.removeRow(row_idx)
+        self._pending.clear()
+        self._updatePendingBanner()
+        skipped = len(pending) - len(updated)
+        summary = f"已成功更新 {len(updated)} 筆發文日期（{dispatch_day}）"
+        if skipped:
+            msgWarning("部分資料未更新", f"{summary}。另有 {skipped} 筆已不符合發文條件，已略過。")
+        else:
+            msgInfo("完成", summary)

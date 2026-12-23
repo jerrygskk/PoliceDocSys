@@ -117,8 +117,11 @@ def renamePdfWithNewPk(old_name, new_pk):
     return f"{new_pk}{ext}"     # 無分隔符 → 整段視為 PK
 
 
+_UNSET_VERSION = object()
+
+
 def convertDoc(conn, *, src_kind, doc_id, fill_values, role, operator,
-               is_electronic=None, name_resolver=None):
+               is_electronic=None, name_resolver=None, expected_version=_UNSET_VERSION):
     """類別互轉的 transaction 核心（呼叫端負責 commit/rollback）。
 
     src_kind      'crim'（刑案→一般）／'gen'（一般→刑案）
@@ -131,11 +134,18 @@ def convertDoc(conn, *, src_kind, doc_id, fill_values, role, operator,
     cfg = _CONVERT[src_kind]
     src_table, dst_table = cfg["src_table"], cfg["dst_table"]
 
+    # 呼叫端先 BEGIN IMMEDIATE；版本與有效列檢查到提交間保有寫鎖。
     cur = conn.execute(f"SELECT * FROM {src_table} WHERE doc_id=?", (doc_id,))
     r = cur.fetchone()
     if r is None:
         raise ValueError(f"找不到來源公文：{doc_id}")
     src_row = dict(zip([d[0] for d in cur.description], r))
+
+    subject_col = "subject_summary" if src_kind == "crim" else "subject"
+    if not str(src_row.get(subject_col) or "").strip():
+        raise ValueError("來源公文已不存在，請重新載入。")
+    if expected_version is not _UNSET_VERSION and src_row.get("last_modified") != expected_version:
+        raise ValueError("來源公文已變更，請重新載入後轉換。")
 
     new_id = nextDocId(conn, dst_table)
 

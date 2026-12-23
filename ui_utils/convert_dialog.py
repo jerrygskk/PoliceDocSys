@@ -317,7 +317,7 @@ class ConvertDialog(QDialog):
             if status in ("noroot", "noaccess"):
                 msgCritical(
                     "無法存取歸檔資料夾",
-                    "電子檔所在的歸檔資料夾目前無法存取，無法完成轉換。\n"
+                    "電子檔所在的歸檔資料夾或其子資料夾目前無法存取，無法完成轉換。\n"
                     "請確認網路磁碟機已連線、歸檔資料夾設定正確後再試。")
                 return
             if status == "notfound":
@@ -331,11 +331,13 @@ class ConvertDialog(QDialog):
         moved = None                        # (dest_path, old_path) 供還原
         try:
             conn = getConn(self.db_path)
+            conn.execute("BEGIN IMMEDIATE")
             nr = doc_convert.makeNameResolver(conn)
             new_id, _snap = doc_convert.convertDoc(
                 conn, src_kind=self.src_kind, doc_id=self.doc_id,
                 fill_values=fill, role=am.current_role, operator=am.actor_name(),
-                is_electronic="", name_resolver=nr)
+                is_electronic="", name_resolver=nr,
+                expected_version=self._src_row.get("last_modified"))
 
             if old_path:
                 new_name = _sanitize(doc_convert.renamePdfWithNewPk(old_ie, new_id))

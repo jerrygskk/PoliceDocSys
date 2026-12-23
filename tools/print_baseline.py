@@ -74,6 +74,15 @@ def resolve_cases(db_dir):
     return [(str(root / db), date_str, desc) for db, date_str, desc in CASES]
 
 
+def require_cases(db_dir):
+    """比較工具只讀指定的合成基準；不以根目錄資料庫代替。"""
+    cases = resolve_cases(db_dir)
+    missing = sorted({db for db, _date, _desc in cases if not Path(db).is_file()})
+    if missing:
+        raise SystemExit("缺少合成基準資料庫：" + "、".join(missing))
+    return cases
+
+
 def _sha(b):
     return hashlib.sha256(b).hexdigest()
 

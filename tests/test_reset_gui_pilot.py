@@ -233,10 +233,7 @@ def test_backup_failure_aborts_before_touching_any_data(
     settings = _make_settings(qtbot, db_path)
     _drive_reset_dialog(monkeypatch)
 
-    def _boom(src, dst):
-        raise OSError("磁碟空間不足")
-
-    monkeypatch.setattr(settings_module.shutil, "copy2", _boom)
+    monkeypatch.setattr(settings_module, "do_backup", lambda _src, _dst: False)
     reset_called = []
     monkeypatch.setattr(settings_module, "performYearEndReset",
                         lambda path: reset_called.append(path))

@@ -80,8 +80,8 @@ class TestDispatchDowngrade(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         conn.execute(
             "INSERT OR REPLACE INTO Document_Task"
-            "(doc_id,subject,dispatch_date) VALUES(?,?,?)",
-            (doc_id, "測試交辦事由", dispatch_date))
+            "(doc_id,subject,dispatch_date,receive_date) VALUES(?,?,?,?)",
+            (doc_id, "測試交辦事由", dispatch_date, "2026-08-01"))
         conn.commit()
         conn.close()
         # 走真正的插入路徑（會建出刪除鈕與編號欄連結），不自己塞 item——
