@@ -212,6 +212,7 @@
 
 - **下載**：[GitHub Releases](https://github.com/jerrygskk/PoliceDocSys/releases/latest)
 - **目前版本**：v1.2.18
+- **本版改善**：共用捷徑本機啟動、發文與歸檔資料一致性、備份還原與誤刪保護，以及下拉搜尋與逾期顯示。
 
 每個版本的下載頁提供五個檔案：
 
@@ -221,7 +222,7 @@
 | `Police-Document-Manager_v版號.exe` | 主程式（單一執行檔，檔名帶版本號） |
 | `Police-Entry-Manager_v版號.exe` | 公文快速登錄系統（只登錄敘獎與罰單，見上方說明） |
 | `dbfile.db` | 空白資料庫（全新安裝用） |
-| `Quick_Start_v版號.pdf` | 兩頁速查卡 |
+| `Quick_Start_v版號.pdf` | 三頁速查卡 |
 
 > ⚠️ **升級時不要覆蓋你的 `dbfile.db`**——那是你的資料。升級只需把新的 `.exe` 換掉舊的即可；放在網路分享時，使用者下次點捷徑就會自動換成新版。請在**下班時間**更換程式，避免有人剛好在更換途中開啟。
 >
