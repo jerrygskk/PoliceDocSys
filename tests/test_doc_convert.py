@@ -238,6 +238,17 @@ class TestConvertRoundTrip(unittest.TestCase):
             (new_id,)).fetchone()[0]
         self.assertEqual(ie, "21-new.pdf")
 
+    def test_changed_source_is_rejected_before_sequence_is_allocated(self):
+        _insert_gen(self.conn, doc_id="20")
+        with self.assertRaisesRegex(ValueError, "來源公文已變更"):
+            doc_convert.convertDoc(
+                self.conn, src_kind="gen", doc_id="20", fill_values={},
+                role="admin", operator=None, expected_version="2000-01-01 00:00:00")
+        seq = self.conn.execute(
+            "SELECT last_id FROM Seq_DocId WHERE table_name='Document_Criminal'").fetchone()
+        self.assertEqual(seq, (5,))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM Document_Criminal").fetchone(), (0,))
+
     def test_rollback_on_pk_clash(self):
         # 先佔用目標表下一號 21，使 INSERT 撞 PK → 整個 transaction 回滾
         _insert_gen(self.conn, doc_id="20")

@@ -296,6 +296,8 @@ class TabAudit(BaseTab):
 
     # ── 匯出 CSV ──────────────────────────────────────────────
     def _export(self):
+        if not AuthManager.instance().is_admin():
+            return
         # 匯出目前篩選後（可見）的列
         visible = [row for r, row in enumerate(self._rows)
                    if not self._table.isRowHidden(r)]
@@ -305,7 +307,7 @@ class TabAudit(BaseTab):
         default = f"操作紀錄_{datetime.now().strftime('%Y%m%d')}.csv"
         path, _ = QFileDialog.getSaveFileName(
             self._inner, "匯出 CSV", default, "CSV 檔案 (*.csv)")
-        if not path:
+        if not path or not AuthManager.instance().is_admin():
             return
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:

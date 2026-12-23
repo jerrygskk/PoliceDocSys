@@ -468,11 +468,7 @@ class TabReport(BaseTab, InputLockMixin):
         conn = None
         try:
             conn = self._getConn()
-            for r in range(self.crim_table.rowCount()):
-                doc_item = self.crim_table.item(r, 1)
-                if not doc_item:
-                    continue
-                doc_id = doc_item.text()
+            for r, doc_id in self._rowDocIds(self.crim_table).items():
                 row = conn.execute("""
                     SELECT ct.case_type_name,
                            pp.staff_name,
@@ -505,11 +501,7 @@ class TabReport(BaseTab, InputLockMixin):
         conn = None
         try:
             conn = self._getConn()
-            for r in range(self.gen_table.rowCount()):
-                doc_item = self.gen_table.item(r, 1)
-                if not doc_item:
-                    continue
-                doc_id = doc_item.text()
+            for r, doc_id in self._rowDocIds(self.gen_table).items():
                 row = conn.execute("""
                     SELECT d.dept_name, p.staff_name
                     FROM Document_General g

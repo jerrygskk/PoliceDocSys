@@ -155,6 +155,32 @@ class TestTrash(unittest.TestCase):
         self.assertNotEqual(lm, "2020-01-01 00:00:00")
         self.assertGreater(lm, "2021-01-01")
 
+    def test_repeat_delete_and_restore_does_not_overwrite_live_row(self):
+        for _ in range(2):
+            db_utils.softDeleteDoc(
+                self.conn, table="Document_Criminal", doc_id="C001",
+                role="admin", is_admin=True)
+        trash = self.conn.execute("SELECT trash_id FROM Trash_Documents").fetchall()
+        self.assertEqual(len(trash), 1)
+        self.conn.execute(
+            "UPDATE Document_Criminal SET subject_summary='後來的資料' WHERE doc_id='C001'")
+        self.assertIsNone(db_utils.restoreFromTrash(self.conn, trash[0][0]))
+        self.assertEqual(self.conn.execute(
+            "SELECT subject_summary FROM Document_Criminal").fetchone()[0], "後來的資料")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM Trash_Documents").fetchone()[0], 1)
+
+    def test_writetrash_fails_if_existing_table_rejects_write(self):
+        self.conn.execute("""
+            CREATE TRIGGER synthetic_trash_failure BEFORE INSERT ON Trash_Documents
+            BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END
+        """)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db_utils.softDeleteDoc(
+                self.conn, table="Document_Criminal", doc_id="C001",
+                role="admin", is_admin=True)
+        self.assertEqual(self.conn.execute(
+            "SELECT subject_summary FROM Document_Criminal").fetchone()[0], "竊盜案")
+
     def test_restore_bad_id_returns_none(self):
         self.assertIsNone(db_utils.restoreFromTrash(self.conn, 999))
 

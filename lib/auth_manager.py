@@ -89,7 +89,7 @@ class AuthManager(QObject):
         return {'admin': '管理者', 'archive': '歸檔管理'}.get(self._role, '一般使用者')
 
     # ── 登入 / 登出（由設定 Tab 呼叫）────────────────────
-    def login(self, password: str, db_path: str) -> bool:
+    def login(self, password: str, db_path: str, *, raise_db_error=False) -> bool:
         """
         驗證密碼並提升身分。先比對 admin_password_hash（最高權限管理者），
         再比對 archive_password_hash（歸檔管理）；都不中則登入失敗。
@@ -97,11 +97,13 @@ class AuthManager(QObject):
         try:
             h    = hashlib.sha256(password.encode()).hexdigest()
             conn = sqlite3.connect(db_path)
-            rows = dict(conn.execute(
-                "SELECT key, value FROM App_Settings "
-                "WHERE key IN ('admin_password_hash','archive_password_hash')"
-            ).fetchall())
-            conn.close()
+            try:
+                rows = dict(conn.execute(
+                    "SELECT key, value FROM App_Settings "
+                    "WHERE key IN ('admin_password_hash','archive_password_hash')"
+                ).fetchall())
+            finally:
+                conn.close()
             if _hash_eq(rows.get('admin_password_hash'), h):
                 self._role = 'admin'
                 self.role_changed.emit(self._role)
@@ -110,8 +112,9 @@ class AuthManager(QObject):
                 self._role = 'archive'
                 self.role_changed.emit(self._role)
                 return True
-        except Exception:
-            pass
+        except sqlite3.Error:
+            if raise_db_error:
+                raise
         return False
 
     def logout(self):

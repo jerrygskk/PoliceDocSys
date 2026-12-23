@@ -176,7 +176,13 @@ class RescueDialog(QDialog):
             self.w_pw.clear()
             self.w_pw.setFocus()
             return
-        ok, msg = restore_backup(self.db_path, self._path)
+        def verifySnapshot(path):
+            return (
+                verify_admin_password(path, pw),
+                "備份副本未通過本次管理者密碼驗證，本體資料未變動。請重新選擇備份。",
+            )
+
+        ok, msg = restore_backup(self.db_path, self._path, precheck=verifySnapshot)
         if not ok:
             msgWarning("還原失敗", msg, self)
             return

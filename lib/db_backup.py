@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import sqlite3
+from pathlib import Path
 from datetime import datetime
 
 from lib.db_utils import REWARD_ACTIVE_SQL, isDiskFullError
@@ -205,11 +206,14 @@ def _run_gfs(db_path, bdir, today):
     """對單一備份資料夾跑一輪每日＋每週＋每月 GFS 輪替修剪。"""
     _ensure_dir(bdir)
 
+    failures = 0
     # 每日
     daily = parse_daily_dates(os.listdir(bdir))
     if is_daily_due(daily, today):
         if do_backup(db_path, os.path.join(bdir, daily_filename(today))):
             daily.append(today)
+        else:
+            failures += 1
     _prune(bdir, DAILY_PREFIX, daily, DAILY_KEEP)
 
     # 每週
@@ -217,6 +221,8 @@ def _run_gfs(db_path, bdir, today):
     if is_weekly_due(weekly, today):
         if do_backup(db_path, os.path.join(bdir, weekly_filename(today))):
             weekly.append(today)
+        else:
+            failures += 1
     _prune(bdir, WEEKLY_PREFIX, weekly, WEEKLY_KEEP)
 
     # 每月
@@ -224,7 +230,10 @@ def _run_gfs(db_path, bdir, today):
     if is_monthly_due(monthly, today):
         if do_backup(db_path, os.path.join(bdir, monthly_filename(today))):
             monthly.append(today)
+        else:
+            failures += 1
     _prune(bdir, MONTHLY_PREFIX, monthly, MONTHLY_KEEP)
+    return failures
 
 
 # 備份資料夾存取失敗的白話分類（純邏輯，可單測）
@@ -322,8 +331,11 @@ def run_auto_backup(db_path, now=None, extra_dirs=None, connect_timeout=3):
         try:
             if is_extra:
                 check_reachable(bdir, connect_timeout)
-            _run_gfs(db_path, bdir, today)
-            _LAST_ERRORS.pop(bdir, None)
+            failures = _run_gfs(db_path, bdir, today)
+            if failures:
+                _LAST_ERRORS[bdir] = f"有 {failures} 份到期備份檔寫入失敗，請查看 error.log。"
+            else:
+                _LAST_ERRORS.pop(bdir, None)
         except Exception as e:
             # 白話結論寫在訊息第一行（承辦看 error.log 時看得懂），
             # 技術細節仍由 exc_info 附完整 traceback 於其後。
@@ -530,13 +542,44 @@ def list_backups(db_path, extra_dirs=None, connect_timeout=3):
     return out
 
 
+_RESTORE_FIELDS = {
+    "Document_Task": {"doc_id", "receive_date"},
+    "Document_Criminal": {"doc_id", "subject_summary"},
+    "Document_General": {"doc_id", "subject"},
+    "Ref_Personnel": {"staff_id", "staff_name"},
+}
+
+
+def _openBackupReadonly(path):
+    uri = Path(path).absolute().as_uri()
+    # UNC 保留前導雙斜線，SQLite URI 的 authority 刻意留空。
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=2)
+
+
 def verify_backup(path):
-    """還原前驗檔：檔案存在、是有效 SQLite 且 quick_check 過。回 (ok, 訊息)。
-    ⚠️ 防止把損毀檔／非資料庫檔蓋到本體上。"""
-    if not path or not os.path.exists(path):
-        return False, "檔案不存在。"
-    if not quick_check(path):
-        return False, "此檔案可能損毀或非有效的資料庫，不予還原。"
+    """嚴格驗證將供還原的備份；無法驗證也不允許覆蓋現役庫。"""
+    from contextlib import closing
+
+    if not path or not os.path.isfile(path):
+        return False, "備份檔案不存在或無法存取。"
+    try:
+        with closing(_openBackupReadonly(path)) as conn:
+            if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                return False, "備份檔完整性檢查失敗，不予還原。"
+            for table, required in _RESTORE_FIELDS.items():
+                if not conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                ).fetchone():
+                    return False, "此檔案不是可還原的本系統備份。"
+                columns = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+                if not required.issubset(columns):
+                    return False, "此備份缺少必要欄位，不予還原。"
+    except (sqlite3.Error, OSError, ValueError):
+        logging.warning("無法驗證備份檔", exc_info=True)
+        return False, "無法驗證此備份（可能損毀、忙線或無法存取），不予還原。"
     return True, ""
 
 
@@ -632,36 +675,55 @@ def verify_admin_password(backup_path, password):
         return False
 
 
-def restore_backup(db_path, src_path, now=None):
-    """以 src_path 覆蓋 db_path（還原）。覆蓋前先把現有 db 另存
-    dbfile_prerestore_YYYYMMDD_HHMMSS.db 留底（失敗即中止、不動本體）。
-    回 (ok, 訊息)。⚠️ 呼叫端須已 verify_backup 通過、且已擋掉他機使用中。"""
+def restore_backup(db_path, src_path, now=None, *, precheck=None):
+    """驗證實際將替換的快照，再將現用 DB 留底並原子替換。"""
     import shutil
-    if not os.path.exists(src_path):
-        return False, "來源備份不存在。"
+    import tempfile
+    from contextlib import closing
+    from time import monotonic
+
+    if not os.path.isfile(src_path):
+        return False, "來源備份不存在或無法存取。"
     db_dir = os.path.dirname(os.path.abspath(db_path))
     ts = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
-    # 1. 現有 db 留底（若存在）
+    tmp = None
     try:
+        with tempfile.NamedTemporaryFile(dir=db_dir, prefix=".restore-", suffix=".db",
+                                         delete=False) as tmp_file:
+            tmp = tmp_file.name
+
+        deadline = monotonic() + 5
+
+        def guardBusy(status, _remaining, _total):
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and monotonic() >= deadline:
+                raise sqlite3.OperationalError("backup source is busy")
+
+        with closing(_openBackupReadonly(src_path)) as source:
+            with closing(sqlite3.connect(tmp)) as snapshot:
+                source.backup(snapshot, pages=128, progress=guardBusy, sleep=0.1)
+        ok, msg = verify_backup(tmp)
+        if not ok:
+            return False, f"{msg} 本體資料未變動。"
+        if precheck is not None:
+            ok, msg = precheck(tmp)
+            if not ok:
+                return False, msg
+
+        # 本體可能就是待救援的損毀檔，只保留其原樣供事後檢查。
         if os.path.exists(db_path):
             backup_here = os.path.join(db_dir, f"{PRERESTORE_PREFIX}{ts}.db")
             shutil.copy2(db_path, backup_here)
-    except Exception:
-        logging.error("還原前留底失敗，已中止還原", exc_info=True)
-        return False, "無法建立還原前的備份，已中止還原（本體資料未變動）。"
-    # 2. 覆蓋（先寫 .tmp 再原子 replace，中途失敗不毀本體）
-    tmp = db_path + ".restore.tmp"
-    try:
-        shutil.copy2(src_path, tmp)
         os.replace(tmp, db_path)
+        tmp = None
     except Exception:
-        logging.error("還原覆蓋失敗", exc_info=True)
-        try:
-            if os.path.exists(tmp):
+        logging.error("備份還原未完成", exc_info=True)
+        return False, "無法準備或換上還原副本，本體資料未變動。"
+    finally:
+        if tmp:
+            try:
                 os.remove(tmp)
-        except OSError:
-            pass
-        return False, "還原覆蓋失敗，本體資料未變動。"
-    # 3. 修剪舊 prerestore 留底（保留最新 PRERESTORE_KEEP 份）
+            except OSError:
+                logging.warning("無法清除還原暫存檔", exc_info=True)
+
     _prune_timestamped(db_dir, _PRERESTORE_RE, PRERESTORE_PREFIX, PRERESTORE_KEEP)
     return True, ""

@@ -466,6 +466,35 @@ class TestResolveArchivedPdf(_DbTestBase):
             resolveArchivedPdf(self.db_path, "crim", "missing.pdf")[1],
             "notfound")
 
+    def test_stale_cached_path_is_rediscovered_after_move(self):
+        setSetting(self.db_path, ARCHIVE_ROOT_KEY, self.tmpdir)
+        original = os.path.join(self.tmpdir, "synthetic.pdf")
+        with open(original, "wb"):
+            pass
+        self.assertEqual(resolveArchivedPdf(self.db_path, "crim", "synthetic.pdf"),
+                         (original, "ok"))
+        folder = os.path.join(self.tmpdir, "子資料夾")
+        os.mkdir(folder)
+        moved = os.path.join(folder, "synthetic.pdf")
+        os.rename(original, moved)
+        self.assertEqual(resolveArchivedPdf(self.db_path, "crim", "synthetic.pdf"),
+                         (moved, "ok"))
+
+    def test_incomplete_scan_is_not_confirmed_missing(self):
+        from unittest.mock import patch
+
+        setSetting(self.db_path, ARCHIVE_ROOT_KEY, self.tmpdir)
+
+        def restricted_walk(base, *, onerror):
+            onerror(PermissionError("合成無法讀取"))
+            yield base, [], []
+
+        with patch.object(db_utils.os, "walk", side_effect=restricted_walk):
+            self.assertEqual(resolveArchivedPdf(self.db_path, "crim", "synthetic.pdf"),
+                             (None, "noaccess"))
+        self.assertEqual(resolveArchivedPdf(self.db_path, "crim", "synthetic.pdf"),
+                         (None, "notfound"))
+
     def test_ok_recursive(self):
         sub = os.path.join(self.tmpdir, "刑案")
         os.makedirs(sub)

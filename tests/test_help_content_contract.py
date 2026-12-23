@@ -94,7 +94,7 @@ class HelpContentContractTests(unittest.TestCase):
         self.assertIn("與目前採送文者輸入模式或發文結算模式無關", settings_help)
         self.assertNotIn("歷史單據的列印結果會隨目前模式而不同", settings_help)
         self.assertIn("一般使用者唯讀", browse_help)
-        self.assertIn("歸檔管理可修改、不可刪除", browse_help)
+        self.assertIn("歸檔管理僅能檢視；管理者可修改、可刪除", browse_help)
         self.assertIn("管理者可修改、可刪除", browse_help)
 
         from pypdf import PdfReader

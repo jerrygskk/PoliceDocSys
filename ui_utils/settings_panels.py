@@ -268,9 +268,10 @@ class ArchiveRootPanel(_SettingsPanel):
         # 轉不出 UNC（非網路磁碟）→ 橘框提示請確認/改貼 UNC
         self.w_path.setStyleSheet("" if unc else "border: 1px solid #e67e22;")
         # 以實際可存取的本機路徑列子夾（剛選的代號路徑保證可達）
-        self._populateSubdirs(folder)
+        self._populateSubdirs(folder, suggest=True)
+        self._updateSaveBtn()
 
-    def _populateSubdirs(self, accessible_path):
+    def _populateSubdirs(self, accessible_path, *, suggest=False):
         try:
             if accessible_path and os.path.isdir(accessible_path):
                 subs = sorted(
@@ -288,8 +289,10 @@ class ArchiveRootPanel(_SettingsPanel):
                 cb.addItem(d)
             if cur and cur not in subs:
                 cb.insertItem(0, cur)
-            pick = cur or next((d for d in subs if guess in d), "")
-            cb.setCurrentText(pick)
+            value = cur
+            if not value and suggest:
+                value = next((d for d in subs if guess in d), "")
+            cb.setCurrentText(value)
             cb.blockSignals(False)
 
     def _save(self):
@@ -634,9 +637,8 @@ class InputLockPanel(_SettingsPanel):
         v.setContentsMargins(16, 14, 16, 12)
 
         hint = QLabel(
-            "勾選以下流程，將對一般使用者設為唯讀（不可新增或發文）；"
-            "既有資料仍可依原權限修改、刪除；"
-            "管理者與歸檔管理不受限制。儲存後立即生效。")
+            "勾選的輸入分頁對三種身分皆為唯讀，不能新增、發文或在預覽清單修改、刪除。"
+            "資料庫瀏覽仍依原權限；已登錄且待結算的資料仍可結算發文。儲存後立即生效。")
         hint.setStyleSheet(_HINT_SS)
         hint.setWordWrap(True)
         v.addWidget(hint)

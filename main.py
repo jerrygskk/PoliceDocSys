@@ -903,6 +903,14 @@ def runApplication(profile: AppProfile = FULL_PROFILE) -> int:
     _lock.write_lock(_lock_path, _machine, _user, _opened_iso,
                      _dt.now().isoformat(timespec="seconds"), _pid)
 
+    # 清鎖檔：aboutToQuit 蓋正常關窗/自動關閉；atexit 補蓋 sys.exit（主選單離開、
+    # 建表失敗）等不經 Qt quit 的路徑。當機/斷電兩者皆蓋不到，靠心跳失效自癒。
+    def _cleanup_lock():
+        _lock.remove_lock(_lock_path, machine=_machine, pid=_pid)
+    app.aboutToQuit.connect(_cleanup_lock)
+    import atexit
+    atexit.register(_cleanup_lock)
+
     # ── 資料庫損毀早期偵測（quick_check）＋平時自動備份 ──
     # ⚠️ 業界慣例：先驗完整性、再做結構遷移（ensureSchema）——
     #   任何 DDL 寫入都以「檔案結構健康」為前提；對已 malformed 的檔做 CREATE/ALTER，
@@ -933,14 +941,6 @@ def runApplication(profile: AppProfile = FULL_PROFILE) -> int:
     _hb_timer = QTimer()
     _hb_timer.timeout.connect(_heartbeat)
     _hb_timer.start(_lock.HEARTBEAT_MS)
-
-    # 清鎖檔：aboutToQuit 蓋正常關窗/自動關閉；atexit 補蓋 sys.exit（主選單離開、
-    # 建表失敗）等不經 Qt quit 的路徑。當機/斷電兩者皆蓋不到，靠心跳失效自癒。
-    def _cleanup_lock():
-        _lock.remove_lock(_lock_path, machine=_machine, pid=_pid)
-    app.aboutToQuit.connect(_cleanup_lock)
-    import atexit
-    atexit.register(_cleanup_lock)
 
     from lib.loading_screen import LoadingScreen
 

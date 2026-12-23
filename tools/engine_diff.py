@@ -12,7 +12,7 @@ wrap 結果（行數＋每行內容＋字級），wrap 不同就整格報一條�
 沒有折疊機制就會整批爆開。
 
 用法：
-    $env:QT_QPA_PLATFORM='offscreen'; python tools/engine_diff.py
+    $env:QT_QPA_PLATFORM='offscreen'; python tools/engine_diff.py --db-dir tmp/print-baseline
 
 輸出：
     - stdout：各類差異數量與逐條說明（依嚴重度排序）。
@@ -33,7 +33,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tabs.tab_print as tp
 from lib.print_canvas import A4_H_IN, A4_W_IN, LineOp, QtCanvas, RecordingCanvas, RectOp, TextOp
 from tools.mpl_canvas import mpl_text_width_pt
-from tools.print_baseline import CASES, FROZEN_PRINT_DATE, _case_key
+from tools.print_baseline import require_cases, FROZEN_PRINT_DATE, _case_key
 
 OUT_DIR = os.path.join("docs", "engine_diff")
 
@@ -146,7 +146,8 @@ def _diff_page(case, page_idx, old_ops, new_ops):
     return diffs
 
 
-def run():
+def run(db_dir):
+    cases = require_cases(db_dir)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
@@ -165,7 +166,7 @@ def run():
     # 滲透到呼叫端後續動作（STAGE2-FIX-BRIEF §2-4；階段 3 起產品預設是
     # 'qt'，還原目標跟著換）。
     try:
-        for db, date_str, desc in CASES:
+        for db, date_str, desc in cases:
             case = _case_key(db, date_str)
             specs = _case_page_specs(db, date_str)
             rendered = False
@@ -189,7 +190,7 @@ def run():
 
     counts = Counter(d["kind"] for d in all_diffs)
 
-    print(f"[engine_diff] {len(CASES)} 個案例、{total_pages} 頁、{total_ops} 筆 op 已比對完成。")
+    print(f"[engine_diff] {len(cases)} 個案例、{total_pages} 頁、{total_ops} 筆 op 已比對完成。")
     print("差異統計（依嚴重度）：")
     for kind in SEVERITY:
         print(f"  {kind:15s} {counts.get(kind, 0)}")
@@ -212,4 +213,7 @@ def run():
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db-dir", required=True, help="合成列印基準資料夾")
+    sys.exit(run(parser.parse_args().db_dir))

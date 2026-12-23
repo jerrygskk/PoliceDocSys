@@ -563,16 +563,19 @@ def setupFilterCombo(combo, data_list, alias_map=None):
     data_list: [(id, name), ...]
     alias_map: {name: [alias, ...]} 可選；有值時 completer 額外加入「別名 → 正式名」候選。
     """
-    combo.setInsertPolicy(QComboBox.NoInsert)
+    data_list = tuple(data_list)
+    combo._filter_data = data_list
+    model = getattr(combo, "_filter_completion_model", None)
+    if model is None:
+        model = _installFilterCombo(combo)
+
     combo.clear()
     combo.addItem("", None)
     for id_, name in data_list:
         combo.addItem(name, id_)
 
-    # 建立 completer model（正式名 + 別名候選）
-    # ⚠️ parent 必須掛 combo：區域變數 model 若無 parent，PySide 端 Python 物件
-    # 會被 GC 回收，completer 從此不彈任何候選（症狀＝打字沒有自動完成清單）。
-    model = QStandardItemModel(combo)
+    # 重載只換資料，避免每次送出都累加 model、completer 和 textEdited slot。
+    model.removeRows(0, model.rowCount())
     for id_, name in data_list:
         item = QStandardItem(name)
         item.setData(id_, Qt.UserRole)
@@ -592,6 +595,25 @@ def setupFilterCombo(combo, data_list, alias_map=None):
                 item.setData(id_, Qt.UserRole)
                 model.appendRow(item)
 
+    # dropdown 自動展開到最長選項的寬度（含別名候選）
+    fm = combo.fontMetrics()
+    all_labels = [name for _, name in data_list]
+    if alias_map:
+        for name, aliases in alias_map.items():
+            for alias in aliases:
+                alias = alias.strip()
+                if alias:
+                    all_labels.append(f"{alias} → {name}")
+    max_w = max((fm.horizontalAdvance(lbl) for lbl in all_labels), default=0)
+    max_w += 48  # padding + scrollbar
+    combo.view().setMinimumWidth(max(max_w, combo.minimumWidth()))
+
+
+
+def _installFilterCombo(combo):
+    combo.setInsertPolicy(QComboBox.NoInsert)
+    # model 由 combo 持有，避免離開 setup 就被回收（QTW-8）。
+    model = QStandardItemModel(combo)
     completer = QCompleter(model, combo)
     completer.setFilterMode(Qt.MatchContains)
     completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -614,7 +636,7 @@ def setupFilterCombo(combo, data_list, alias_map=None):
         combo.blockSignals(True)
         combo.clear()
         combo.addItem("", None)
-        for i2, n2 in data_list:
+        for i2, n2 in combo._filter_data:
             combo.addItem(n2, i2)
         combo.blockSignals(False)
         idx = combo.findData(id_)
@@ -631,19 +653,6 @@ def setupFilterCombo(combo, data_list, alias_map=None):
 
     completer.activated[QModelIndex].connect(_onCompleterActivated)
     combo.setCompleter(completer)
-
-    # dropdown 自動展開到最長選項的寬度（含別名候選）
-    fm = combo.fontMetrics()
-    all_labels = [name for _, name in data_list]
-    if alias_map:
-        for name, aliases in alias_map.items():
-            for alias in aliases:
-                alias = alias.strip()
-                if alias:
-                    all_labels.append(f"{alias} → {name}")
-    max_w = max((fm.horizontalAdvance(lbl) for lbl in all_labels), default=0)
-    max_w += 48  # padding + scrollbar
-    combo.view().setMinimumWidth(max(max_w, combo.minimumWidth()))
 
     completer.popup().setStyleSheet("""
         QAbstractItemView {
@@ -675,7 +684,7 @@ def setupFilterCombo(combo, data_list, alias_map=None):
         combo.blockSignals(True)
         combo.clear()
         combo.addItem("", None)
-        for id_, name in data_list:
+        for id_, name in combo._filter_data:
             if not text or text in name:
                 combo.addItem(name, id_)
         combo.setEditText(text)
@@ -683,6 +692,8 @@ def setupFilterCombo(combo, data_list, alias_map=None):
 
     combo.lineEdit().textEdited.connect(_onTextChanged)
 
+    combo._filter_completion_model = model
+    return model
 
 def makeFilterCombo(data_list, alias_map=None):
     """建立可打字篩選的下拉（編輯彈窗用，與頁面同一套 setupFilterCombo）。

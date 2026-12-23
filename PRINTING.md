@@ -85,6 +85,8 @@
 python tools/seed_print_baseline.py tmp/print-baseline
 python tools/print_baseline.py --db-dir tmp/print-baseline --save --force
 python tools/print_baseline.py --db-dir tmp/print-baseline --check
+python tools/render_diff.py --db-dir tmp/print-baseline
+python tools/check_no_matplotlib.py --db-dir tmp/print-baseline
 ```
 
 - ⚠️ **`--check` 是環境先行**（2026-08-03 起）：開頭先比字型檔／matplotlib／Qt／

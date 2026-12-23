@@ -95,3 +95,18 @@ def remove_lock(path, machine=None, pid=None):
         os.remove(path)
     except Exception:
         pass
+
+
+def active_other_instance(db_path):
+    """回傳他機仍使用中的鎖紀錄；鎖檔只提供勸導，讀不到不阻斷。"""
+    from datetime import datetime
+
+    try:
+        info = read_lock(lock_file_path(db_path))
+        machine, _user, pid = current_identity()
+        now = datetime.now().isoformat(timespec="seconds")
+        if info and not is_mine(info, machine, pid) and not is_stale(info.get("heartbeat", ""), now):
+            return info
+    except Exception:
+        return None
+    return None

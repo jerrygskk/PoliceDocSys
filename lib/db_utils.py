@@ -255,7 +255,9 @@ def writeTrash(conn, *, table_name, doc_id, payload,
                subject="", doc_person="", deleted_role=""):
     """把刪除前的整列快照寫進回收筒。用同一 conn（與清空同 transaction，
     呼叫端統一 commit）；缺 Trash_Documents 表的舊 DB 靜默跳過。"""
-    try:
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Trash_Documents'"
+    ).fetchone() is not None:
         conn.execute(
             "INSERT INTO Trash_Documents"
             "(table_name, doc_id, payload, subject, doc_person, "
@@ -264,8 +266,6 @@ def writeTrash(conn, *, table_name, doc_id, payload,
             (table_name, str(doc_id),
              json.dumps(payload, ensure_ascii=False),
              subject or "", doc_person or "", deleted_role or ""))
-    except Exception:
-        pass
 
 
 # ── 軟刪除單一業務紀錄（快照→回收筒→清空→稽核）─────────────────
@@ -289,6 +289,15 @@ _DELETE_CLEAR_SQL = {
         "UPDATE Document_Reward SET create_date=NULL, register_date=NULL, sender_id=NULL, "
         "reason=NULL, recipients=NULL WHERE doc_id=?"),
 }
+
+# 軟刪除保留編號，但這些存活欄位都會清成 NULL。
+_TRASH_SHELL_FIELDS = {
+    "Document_Task": ("receive_date", "subject"),
+    "Document_Criminal": ("create_date", "report_date", "subject_summary"),
+    "Document_General": ("create_date", "report_date", "subject"),
+    "Document_Reward": ("create_date", "register_date", "reason"),
+}
+
 
 # 各主表稽核取值：
 # (類別中文, 主旨欄, 對象人欄, 「記誰刪的」operator 來源欄, 對象人是否為 raw 文字)
@@ -316,6 +325,8 @@ def softDeleteDoc(conn, *, table, doc_id, role, is_admin, audit_operator=True):
         return ""
     category, subj_col, person_col, op_col, person_is_raw = _DELETE_META[table]
     snap = snapshotRow(conn, table, doc_id)
+    if snap is None or all(snap.get(field) is None for field in _TRASH_SHELL_FIELDS[table]):
+        return ""
     subject = (snap.get(subj_col) if snap else "") or ""
     # operator：admin 或瀏覽頁 → 留空；非 admin 業務頁 → 記 op_col 的人
     if not audit_operator or is_admin or op_col is None:
@@ -370,8 +381,12 @@ def restoreFromTrash(conn, trash_id):
         return None
     set_clause = ", ".join(f"{c}=?" for c in cols)
     vals = [data[c] for c in cols]
-    conn.execute(f"UPDATE {table_name} SET {set_clause} WHERE doc_id=?",
-                 vals + [str(doc_id)])
+    empty = " AND ".join(f"{field} IS NULL" for field in _TRASH_SHELL_FIELDS[table_name])
+    result = conn.execute(
+        f"UPDATE {table_name} SET {set_clause} WHERE doc_id=? AND {empty}",
+        vals + [str(doc_id)])
+    if result.rowcount != 1:
+        return None
     conn.execute("DELETE FROM Trash_Documents WHERE trash_id=?", (trash_id,))
     return (table_name, doc_id)
 
@@ -557,6 +572,10 @@ def listInactiveRefItems(db_path):
     return out
 
 
+class ResetCleanupError(RuntimeError):
+    """年度重置已提交，但實體資料清理未完成。"""
+
+
 def performYearEndReset(db_path):
     """
     跨年度重置（破壞性操作，呼叫端須先備份 + 強確認）：
@@ -631,18 +650,23 @@ def performYearEndReset(db_path):
         except Exception:
             pass  # 缺表的舊 DB 跳過
 
-        # 8. 清空誤刪還原回收筒（主表已清，殘留快照無意義；缺表跳過）
-        try:
+        # 8. 空殼已清除，回收筒不可留下無法還原的快照。舊版沒有此表則跳過。
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Trash_Documents'"
+        ).fetchone() is not None:
             conn.execute("DELETE FROM Trash_Documents")
-        except Exception:
-            pass
 
         conn.commit()
 
         # 9. VACUUM 重建整庫：DELETE 只把資料頁列入 free-list、檔案不會縮，且被刪的
         #    舊年度公文（含個資）實體殘留在空閒頁（strings 掃得到）。VACUUM 重建成
         #    新檔→ 縮回最小並清除殘留。⚠️ 不可在 transaction 內執行，故置於 commit 之後。
-        conn.execute("VACUUM")
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.Error as exc:
+            raise ResetCleanupError("年度重置已提交，但 VACUUM 未完成") from exc
+    except ResetCleanupError:
+        raise
     except Exception:
         conn.rollback()
         raise
@@ -900,17 +924,24 @@ def clearPdfIndexCache():
     _PDF_INDEX_CACHE.clear()
 
 
-def _buildPdfIndex(base_dir, force=False):
-    """遞迴 base_dir 建「nfc(檔名)→完整路徑」索引（含子資料夾）。同名取第一個。"""
-    if not force and base_dir in _PDF_INDEX_CACHE:
-        return _PDF_INDEX_CACHE[base_dir]
+def _buildPdfIndex(base_dir):
+    """回傳檔名索引和掃描是否完整；不完整的結果不寫入快取。"""
     idx = {}
-    for root, _dirs, files in os.walk(base_dir):
+    incomplete = False
+
+    def markIncomplete(_error):
+        nonlocal incomplete
+        incomplete = True
+
+    for root, _dirs, files in os.walk(base_dir, onerror=markIncomplete):
         for f in files:
             if f.lower().endswith(".pdf"):
                 idx.setdefault(_nfc(f), os.path.join(root, f))
-    _PDF_INDEX_CACHE[base_dir] = idx
-    return idx
+    if incomplete:
+        _PDF_INDEX_CACHE.pop(base_dir, None)
+    else:
+        _PDF_INDEX_CACHE[base_dir] = idx
+    return idx, not incomplete
 
 
 def archiveSubdir(db_path, key):
@@ -946,14 +977,14 @@ def resolveArchivedPdf(db_path, key, fname):
     base = os.path.join(root, sub) if sub else root
     if not os.path.isdir(base):
         return None, "noaccess"
-    idx = _buildPdfIndex(base)
+    hit = _PDF_INDEX_CACHE.get(base, {}).get(fname)
+    if hit and os.path.isfile(hit):
+        return hit, "ok"
+    idx, complete = _buildPdfIndex(base)
     hit = idx.get(fname)
-    if hit is None:                       # miss → 重建一次（吸收新歸檔的檔）
-        idx = _buildPdfIndex(base, force=True)
-        hit = idx.get(fname)
-    if hit is None:
-        return None, "notfound"
-    return hit, "ok"
+    if hit:
+        return hit, "ok"
+    return None, "notfound" if complete else "noaccess"
 
 
 def _driveToUnc(path):

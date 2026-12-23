@@ -34,10 +34,11 @@ class TestArchiveRuntimeGuards(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         conn.execute(
             "CREATE TABLE Document_Criminal("
-            "doc_id TEXT PRIMARY KEY, is_reported INTEGER, is_electronic TEXT)"
+            "doc_id TEXT PRIMARY KEY, is_reported INTEGER, is_electronic TEXT, "
+            "subject_summary TEXT, report_date TEXT)"
         )
         conn.execute(
-            "INSERT INTO Document_Criminal VALUES('1', 0, NULL)"
+            "INSERT INTO Document_Criminal VALUES('1', 0, NULL, '測試案由', '2026-08-02')"
         )
         conn.commit()
         conn.close()
@@ -152,12 +153,13 @@ class TestArchiveRuntimeGuards(unittest.TestCase):
         renamed = self.root / "404-20260802-測試案由-甲員.pdf"
 
         with patch("tabs.tab_archive.confirmBox", return_value=True), \
-                patch("tabs.tab_archive.reportError"):
+                patch("tabs.tab_archive.msgWarning") as warning:
             TabArchive._doArchive(stub, "crim")
 
         self.assertTrue(self.old_pdf.exists())
         self.assertFalse(renamed.exists())
         self.assertIsNone(self._row("404"))
+        warning.assert_called_once()
 
     def test_archive_restore_retries_after_one_temporary_rename_failure(self):
         AuthManager.instance()._role = "archive"
@@ -174,13 +176,13 @@ class TestArchiveRuntimeGuards(unittest.TestCase):
 
         with patch("tabs.tab_archive.confirmBox", return_value=True), \
                 patch("tabs.tab_archive.os.rename", side_effect=fail_first_restore), \
-                patch("tabs.tab_archive.reportError") as report:
+                patch("tabs.tab_archive.msgWarning") as warning:
             TabArchive._doArchive(stub, "crim")
 
         self.assertEqual(len(calls), 3)
         self.assertTrue(self.old_pdf.exists())
         self.assertFalse(renamed.exists())
-        report.assert_called_once()
+        warning.assert_called_once()
 
     def test_archive_persistent_restore_failure_reports_both_errors(self):
         AuthManager.instance()._role = "archive"
